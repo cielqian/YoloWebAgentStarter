@@ -476,11 +476,14 @@ export const api = {
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
   listDeployNodeImages: (nodeId: string) =>
     request<{ images: Array<{ name: string; id: string; size: string }> }>(`/api/algorithm-test/deploy/nodes/${nodeId}/images`),
-  uploadModelForService: async (file: File, name: string, version: string, datasetId: string) => {
+  uploadModelForService: async (file: File, name: string, version: string, options: { datasetId?: string; classes?: string; taskType?: string }) => {
     const form = new FormData();
     form.append("file", file);
-    const params = new URLSearchParams({ name, version, dataset_id: datasetId });
-    return uploadForm<{ id: string; name: string; version: string; format: string; class_count: number }>(
+    const params = new URLSearchParams({ name, version });
+    if (options.datasetId) params.set("dataset_id", options.datasetId);
+    if (options.classes) params.set("classes", options.classes);
+    if (options.taskType) params.set("task_type", options.taskType);
+    return uploadForm<{ id: string; name: string; version: string; format: string; class_count: number; classes: string[] }>(
       `/api/algorithm-test/models/upload?${params.toString()}`, form,
     );
   },

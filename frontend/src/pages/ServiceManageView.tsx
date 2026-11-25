@@ -526,10 +526,10 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 datasets={uploadDatasets}
                 uploading={uploading}
                 uploadedModel={uploadedModel}
-                onUpload={async (file, name, version, datasetId) => {
+                onUpload={async (file, name, version, options) => {
                   setUploading(true);
                   try {
-                    const created = await api.uploadModelForService(file, name, version, datasetId);
+                    const created = await api.uploadModelForService(file, name, version, options);
                     setUploadedModel(created);
                     form.setFieldValue("model_id", created.id);
                     onNotify(`模型「${created.name} ${created.version}」已上传注册(${created.format.toUpperCase()},类别 ${created.class_count} 个),已选为本服务的模型。`);
@@ -942,12 +942,15 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
   datasets: Dataset[];
   uploading: boolean;
   uploadedModel: { id: string; name: string; version: string; format: string; class_count: number } | null;
-  onUpload: (file: File, name: string, version: string, datasetId: string) => Promise<{ id: string } | null>;
+  onUpload: (file: File, name: string, version: string, options: { datasetId?: string; classes?: string; taskType?: string }) => Promise<{ id: string } | null>;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [version, setVersion] = useState("v1");
+  const [classSource, setClassSource] = useState<"dataset" | "manual">("dataset");
   const [datasetId, setDatasetId] = useState<string>();
+  const [manualClasses, setManualClasses] = useState("");
+  const [taskType, setTaskType] = useState("detect");
   const [error, setError] = useState("");
 
   const submit = async () => {
@@ -959,12 +962,24 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
       setError("仅支持 .onnx 或 .om 文件。");
       return;
     }
-    if (!datasetId) {
-      setError("请选择关联数据集(用于确定类别表)。");
+    if (classSource === "dataset" && !datasetId) {
+      setError("请选择关联数据集,或切换为手动输入类别。");
       return;
     }
+    if (classSource === "manual") {
+      const lines = manualClasses.split("\n").map((line) => line.trim()).filter(Boolean);
+      if (!lines.length) {
+        setError("请按行输入类别列表(顺序须与模型训练时一致)。");
+        return;
+      }
+    }
     setError("");
-    const result = await onUpload(file, name.trim() || file.name.replace(/\.(onnx|om)$/i, ""), version.trim() || "v1", datasetId);
+    const result = await onUpload(
+      file,
+      name.trim() || file.name.replace(/\.(onnx|om)$/i, ""),
+      version.trim() || "v1",
+      classSource === "dataset" ? { datasetId } : { classes: manualClasses, taskType },
+    );
     if (result) {
       setFile(null);
       setName("");
@@ -1011,16 +1026,51 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
         <Form.Item noStyle style={{ flex: 1 }}>
           <AntdSelect
             style={{ width: "100%" }}
-            placeholder="关联数据集(确定类别表)"
+            placeholder={classSource === "dataset" ? "关联数据集(带出有序类别)" : "已切换为手动类别,无需数据集"}
             value={datasetId}
             onChange={setDatasetId}
+            disabled={classSource !== "dataset"}
             showSearch
             optionFilterProp="label"
             options={datasets.map((item) => ({ value: item.id, label: `${item.name}(${item.class_count} 类别)` }))}
           />
         </Form.Item>
-        <AntdButton type="primary" loading={uploading} disabled={!file || !datasetId} onClick={() => void submit()}>上传注册</AntdButton>
+        <AntdButton type="primary" loading={uploading} disabled={!file || (classSource === "dataset" && !datasetId)} onClick={() => void submit()}>上传注册</AntdButton>
       </Flex>
+      <Flex gap={8} align="center" style={{ marginTop: 4 }}>
+        <Typography.Text type="secondary" style={{ fontSize: 12 }}>类别来源:</Typography.Text>
+        <Segmented
+          size="small"
+          value={classSource}
+          onChange={(value) => setClassSource(value as "dataset" | "manual")}
+          options={[
+            { value: "dataset", label: "关联数据集" },
+            { value: "manual", label: "手动输入" },
+          ]}
+        />
+        {classSource === "manual" && (
+          <AntdSelect size="small" style={{ width: 140 }} value={taskType} onChange={setTaskType} options={[
+            { value: "detect", label: "目标检测" },
+            { value: "classify", label: "图像分类" },
+            { value: "segment", label: "语义分割" },
+            { value: "obb", label: "旋转框" },
+          ]} />
+        )}
+      </Flex>
+      {classSource === "manual" && (
+        <>
+          <AntdInput.TextArea
+            style={{ marginTop: 8 }}
+            rows={3}
+            placeholder={"每行一个类别,顺序即 class index(须与模型训练时一致),例如:\n裂缝\n锈蚀\n剥落"}
+            value={manualClasses}
+            onChange={(event) => setManualClasses(event.target.value)}
+          />
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+            类别表仅用于部署组包(inferencer 的 index→名称映射),与训练数据集无强关联;顺序错了预测类别会错乱,请对照训练配置填写。
+          </Typography.Text>
+        </>
+      )}
     </div>
   );
 }
