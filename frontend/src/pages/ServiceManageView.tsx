@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import {
   Alert,
+  AutoComplete,
   Button as AntdButton,
   Drawer,
   Flex,
@@ -416,7 +417,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           bbox_format: values.bbox_format ?? "xyxy",
         },
         deploy_config: {
-          base_image: Array.isArray(values.base_image) ? values.base_image[0] ?? "" : values.base_image,
+          base_image: String(values.base_image ?? "").trim(),
           container_name: "",
           container_port: values.container_port ?? null,
           host_port: values.host_port ?? null,
@@ -509,17 +510,10 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 style={{ flex: 1 }}
                 rules={[{ required: true, message: "请选择或输入镜像" }]}
               >
-                <AntdSelect
-                  showSearch
-                  mode="tags"
-                  maxCount={1}
+                <AutoComplete
                   placeholder={imagesLoading ? "正在获取节点镜像…" : nodeImages.length ? "选择已安装的镜像" : "节点无已列出镜像,手动输入"}
-                  tokenSeparators={[]}
                   options={nodeImages.map((image) => ({ value: image.name, label: `${image.name}(${image.size})` }))}
-                  onChange={(value: unknown) => {
-                    const picked = Array.isArray(value) ? (value[value.length - 1] as string) ?? "" : String(value ?? "");
-                    form.setFieldValue("base_image", picked);
-                  }}
+                  filterOption={(input, option) => String(option?.value ?? "").toLowerCase().includes(input.toLowerCase())}
                   getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
                 />
               </Form.Item>
