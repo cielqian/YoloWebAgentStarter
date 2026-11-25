@@ -214,6 +214,31 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(document.body.textContent).toContain("预检未通过:端口被占用");
   });
 
+  it("新增向导:本地上传模式未上传模型时,开始部署弹回第一步且不调预检", async () => {
+    apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
+    render();
+    await act(async () => {});
+    clickByText("新增服务");
+    await act(async () => {});
+    setInputValue("例如:crack-detect-v3", "svc-e2e");
+    // 切到本地上传:模型 Form.Item 卸载,store 里没有 model_id
+    const segItem = Array.from(document.body.querySelectorAll(".ant-segmented-item")).find((item) => (item.textContent ?? "").includes("本地上传")) as HTMLElement;
+    expect(segItem).toBeTruthy();
+    act(() => { ((segItem.querySelector("input") ?? segItem) as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    pickSelectOption(1, "node-01"); // 上传模式下下拉序:0=任务类型,1=节点,2=镜像
+    await act(async () => {});
+    await act(async () => {});
+    pickSelectOption(2, "pytorch:2.3.1");
+    clickByText("下一步:调用与解析");
+    await act(async () => {});
+    clickByText("开始部署");
+    await act(async () => {});
+    expect(apiMocks.precheckAlgorithmService).not.toHaveBeenCalled();
+    expect(apiMocks.createAlgorithmService).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("请先完成必填项:模型");
+  });
+
   it("打开日志抽屉", async () => {
     apiMocks.algorithmServiceLogs.mockResolvedValue({ service_id: "asvc-1", logs: "line1\nline2" });
     render();

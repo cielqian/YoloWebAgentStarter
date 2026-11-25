@@ -115,8 +115,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (!response.ok) {
     let message = `Request failed (${response.status})`;
     try {
-      const body = (await response.json()) as { error?: { message?: string } };
-      message = body.error?.message ?? message;
+      const body = (await response.json()) as {
+        error?: { message?: string };
+        // FastAPI 校验错误(422):detail 为逐字段条目,如 {loc: ["body","base_image"], msg: "Field required"}
+        detail?: Array<{ msg?: string; loc?: unknown[] }> | string;
+      };
+      message = body.error?.message
+        ?? (Array.isArray(body.detail) && body.detail.length
+          ? body.detail.map((item) => `${(item.loc ?? []).filter((part) => part !== "body").join(".")}${item.msg ? `: ${item.msg}` : ""}`).join("; ")
+          : typeof body.detail === "string" ? body.detail : message);
     } catch {
       // Keep the HTTP status when the server does not return JSON.
     }

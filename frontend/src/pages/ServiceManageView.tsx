@@ -41,6 +41,13 @@ const PLACEHOLDER_HELP: Array<[string, string]> = [
 /** 接口地址模板默认值;节点 IP 或宿主端口未知时保留占位符,由后端调用时解析。 */
 const URL_TEMPLATE_DEFAULT = "http://{{host}}:{{port}}/picAnalyse";
 
+/** 部署必填项:本地上传模式下 model_id 未挂载,统一从 store 取值并校验。 */
+const REQUIRED_KEYS: Array<[keyof WizardValues & string, string]> = [
+  ["model_id", "模型"],
+  ["node_id", "节点"],
+  ["base_image", "基础镜像"],
+];
+
 const STATUS_TAGS: Record<string, { color: string; label: string }> = {
   creating: { color: "processing", label: "创建中" },
   starting: { color: "processing", label: "启动中" },
@@ -322,18 +329,25 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   }, [open, form]);
 
   const runPrecheck = async () => {
-    const values = await form.validateFields(["model_id", "node_id", "base_image"]);
     setPrecheckBusy(true);
     try {
+      await form.validateFields(["model_id", "node_id", "base_image"]);
+      // 本地上传模式下 model_id 的 Form.Item 未挂载,validateFields 不校验也不回带,必须从 store 取
+      const store = form.getFieldsValue(true) as Partial<WizardValues>;
+      const missing = REQUIRED_KEYS.filter(([key]) => !String(store[key] ?? "").trim());
+      if (missing.length) {
+        onError(`请先完成必填项:${missing.map(([, label]) => label).join("、")}`);
+        return;
+      }
       const result = await api.precheckAlgorithmService({
-        model_id: values.model_id,
-        node_id: values.node_id,
-        base_image: values.base_image,
-        port: form.getFieldValue("host_port") ?? null,
+        model_id: String(store.model_id),
+        node_id: String(store.node_id),
+        base_image: String(store.base_image),
+        port: store.host_port ?? null,
       });
       setPrecheck(result);
     } catch (reason) {
-      onError(reason instanceof Error ? reason.message : "预检失败");
+      onError(reason instanceof Error ? reason.message : (reason as { message?: string })?.message || "预检失败");
     } finally {
       setPrecheckBusy(false);
     }
@@ -392,7 +406,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   };
 
   const submit = async () => {
-    const values = await form.validateFields();
+    // validateFields 只返回挂载字段(本地上传模式的 model_id 不在其中),以 store 全量值打底
+    const values = { ...form.getFieldsValue(true), ...(await form.validateFields()) } as WizardValues;
     let bodyTemplate: Record<string, unknown> | null = null;
     if (values.body_template?.trim()) {
       try {
@@ -495,18 +510,25 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const precheckThenSubmit = async () => {
     setPrecheckBusy(true);
     try {
-      let values: { model_id: string; node_id: string; base_image: string };
       try {
-        values = await form.validateFields(["model_id", "node_id", "base_image"]);
+        await form.validateFields(["model_id", "node_id", "base_image"]);
       } catch {
-        setStep(0); // 必填项缺失:回第一步,antd 在对应字段上标红
+        setStep(0); // 已挂载的必填项缺失:回第一步,antd 在对应字段上标红
+        return;
+      }
+      // 本地上传模式下 model_id 的 Form.Item 未挂载,validateFields 不校验也不回带,必须从 store 取
+      const store = form.getFieldsValue(true) as Partial<WizardValues>;
+      const missing = REQUIRED_KEYS.filter(([key]) => !String(store[key] ?? "").trim());
+      if (missing.length) {
+        setStep(0);
+        onError(`请先完成必填项:${missing.map(([, label]) => label).join("、")}`);
         return;
       }
       const result = await api.precheckAlgorithmService({
-        model_id: values.model_id,
-        node_id: values.node_id,
-        base_image: values.base_image,
-        port: form.getFieldValue("host_port") ?? null,
+        model_id: String(store.model_id),
+        node_id: String(store.node_id),
+        base_image: String(store.base_image),
+        port: store.host_port ?? null,
       });
       setPrecheck(result);
       if (!result.ok) {
@@ -515,7 +537,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       }
       await submit();
     } catch (reason) {
-      onError(reason instanceof Error ? reason.message : "预检失败");
+      onError(reason instanceof Error ? reason.message : (reason as { message?: string })?.message || "预检失败");
     } finally {
       setPrecheckBusy(false);
     }
