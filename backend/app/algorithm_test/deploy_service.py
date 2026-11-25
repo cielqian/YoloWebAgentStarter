@@ -220,8 +220,6 @@ def create_service(
             raise ValidationError("algorithm_deploy_base_image_denied", f"镜像 {config['base_image']} 不在白名单内。")
         if not config["container_name"]:
             config["container_name"] = f"ywa-{new_id('svc')[:12]}"
-        if not config["start_cmd"]:
-            raise ValidationError("algorithm_deploy_start_cmd_missing", "必须指定启动命令。")
         service = AlgorithmService(
             id=new_id("asvc"),
             name=name,

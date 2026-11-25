@@ -474,6 +474,8 @@ export const api = {
   validateAlgorithmService: (serviceId: string, payload: { test_dataset_id: string; image_id: string; confidence?: number; iou?: number }) =>
     request<ServiceValidateResult>(`/api/algorithm-test/services/${serviceId}/validate`, json(payload)),
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
+  listDeployNodeImages: (nodeId: string) =>
+    request<{ images: Array<{ name: string; id: string; size: string }> }>(`/api/algorithm-test/deploy/nodes/${nodeId}/images`),
   createDeployNode: (name: string, url: string, token: string) =>
     request<TrainingNode>("/api/algorithm-test/deploy/nodes", json({ name, url, token, enabled: true })),
   deleteDeployNode: (nodeId: string) => request<void>(`/api/algorithm-test/deploy/nodes/${nodeId}`, { method: "DELETE" }),

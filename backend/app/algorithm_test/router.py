@@ -43,6 +43,7 @@ from app.algorithm_test.schemas import (
 from app.algorithm_test import task_runner
 from app.algorithm_test import review as test_review
 from app.algorithm_test import service_invoke
+from app.algorithm_deploy import remote_client
 from app.core.models import AlgorithmTestImageResult, AlgorithmTestRecord, AlgorithmTestTask
 from app.settings.schemas import TrainingNodeCreate, TrainingNodeTestRequest
 
@@ -389,6 +390,17 @@ def list_deploy_nodes(settings: Settings = Depends(get_settings)):
             info["error"] = str(exc)
         nodes_out.append(info)
     return nodes_out
+
+
+@router.get("/deploy/nodes/{node_id}/images")
+def list_deploy_node_images(node_id: str, settings: Settings = Depends(get_settings)):
+    """节点上已安装的 Docker 镜像(向导基础镜像下拉)。"""
+
+    node = deploy_service.find_node(settings, node_id)
+    try:
+        return {"images": remote_client.list_images(node)}
+    except (ValidationError, deploy_service.RemoteNodeUnavailable) as exc:
+        raise ValidationError("deploy_node_images_failed", f"获取节点镜像列表失败:{exc}") from exc
 
 
 @router.post("/deploy/nodes", status_code=201)

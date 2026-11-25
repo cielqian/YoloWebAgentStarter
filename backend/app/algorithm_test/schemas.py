@@ -228,7 +228,8 @@ class ServiceDeployConfig(BaseModel):
     container_name: str = Field(default="", max_length=128)
     container_port: int | None = Field(default=None, ge=1, le=65535)
     host_port: int | None = Field(default=None, ge=1, le=65535)
-    start_cmd: str = Field(min_length=1, max_length=2048)
+    # 空 = 使用镜像自带 ENTRYPOINT/CMD(如 goldwind runtime 镜像);非空以 sh -c 执行
+    start_cmd: str = Field(default="", max_length=2048)
     health_timeout_s: int = Field(default=120, ge=1, le=3600)
     restart_policy: Literal["no", "on-failure", "always", "unless-stopped"] = "no"
     gpu_device: str | None = Field(default=None, max_length=64)

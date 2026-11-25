@@ -63,6 +63,7 @@ interface WizardValues {
   gpu_device: string;
   response_mode: "sync" | "callback";
   callback_timeout_s: number;
+  env_template: string;
 }
 
 /** 算法服务管理:列表 + 两步新增向导(调用与解析 → 节点配置)+ 日志与试跑校验。 */
@@ -287,6 +288,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const [precheckBusy, setPrecheckBusy] = useState(false);
   const [sampleResponse, setSampleResponse] = useState('{"detections": [{"label": "crack", "score": 0.92, "bbox": [96, 110, 220, 150]}]}');
   const [parsedPreview, setParsedPreview] = useState<string>("");
+  const [nodeImages, setNodeImages] = useState<Array<{ name: string; id: string; size: string }>>([]);
+  const [imagesLoading, setImagesLoading] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -348,6 +351,22 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
         return;
       }
     }
+    // 环境变量:KEY=VALUE 逐行解析;{{container_port}} 引用容器端口
+    const env: Record<string, string> = {};
+    for (const line of (values.env_template || "").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const separator = trimmed.indexOf("=");
+      if (separator <= 0) {
+        onError(`环境变量格式不合法(需要 KEY=VALUE):${trimmed}`);
+        return;
+      }
+      const key = trimmed.slice(0, separator).trim();
+      const value = trimmed.slice(separator + 1)
+        .replace(/\{\{container_port\}\}/g, String(values.container_port ?? values.host_port ?? 8000))
+        .trim();
+      env[key] = value;
+    }
     try {
       await api.createAlgorithmService({
         name: values.name,
@@ -362,17 +381,18 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           bbox_format: values.bbox_format ?? "xyxy",
         },
         deploy_config: {
-          base_image: values.base_image,
+          base_image: Array.isArray(values.base_image) ? values.base_image[0] ?? "" : values.base_image,
           container_name: "",
           container_port: values.container_port ?? null,
           host_port: values.host_port ?? null,
-          start_cmd: values.start_cmd,
+          start_cmd: (values.start_cmd || "").trim(),
           health_timeout_s: values.health_timeout_s ?? 120,
           restart_policy: values.restart_policy ?? "no",
           gpu_device: values.gpu_device?.trim() || null,
           response_mode: values.response_mode ?? "sync",
           callback_timeout_s: values.callback_timeout_s ?? 120,
           task_type_map: {},
+          env,
         },
       });
       await onCreated();
@@ -398,19 +418,34 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
         items={[{ title: "调用与解析" }, { title: "节点配置" }]}
         style={{ marginBottom: 20 }}
       />
-      <Form form={form} layout="vertical" initialValues={{
-        url_template: "http://{{host}}:PORT/picAnalyse",
-        root_path: "$.detections[*]",
-        label_path: "label",
-        score_path: "score",
-        bbox_path: "bbox",
-        bbox_format: "xyxy",
-        health_timeout_s: 120,
-        restart_policy: "no",
-        container_port: 8000,
-        response_mode: "sync",
-        callback_timeout_s: 120,
-      }}>
+      <Form
+        form={form}
+        layout="vertical"
+        onValuesChange={(changed) => {
+          if (changed.node_id) {
+            // 切换节点:拉取该节点已安装镜像供下拉
+            setNodeImages([]);
+            setImagesLoading(true);
+            api.listDeployNodeImages(String(changed.node_id))
+              .then((result) => setNodeImages(result.images || []))
+              .catch(() => setNodeImages([]))
+              .finally(() => setImagesLoading(false));
+          }
+        }}
+        initialValues={{
+          url_template: "http://{{host}}:PORT/picAnalyse",
+          root_path: "$.detections[*]",
+          label_path: "label",
+          score_path: "score",
+          bbox_path: "bbox",
+          bbox_format: "xyxy",
+          health_timeout_s: 120,
+          restart_policy: "no",
+          container_port: 8000,
+          response_mode: "sync",
+          callback_timeout_s: 120,
+          env_template: "SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nPYTHONUNBUFFERED=1",
+        }}>
         {step === 0 ? (
           <>
             <Alert type="info" showIcon style={{ marginBottom: 12 }} title={<>占位符:{PLACEHOLDER_HELP.map(([token, desc]) => <AntdTag key={token} style={{ marginInlineEnd: 4 }}>{token} {desc}</AntdTag>)}</>} />
@@ -465,13 +500,47 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
               />
             </Form.Item>
             <Flex gap={8}>
-              <Form.Item name="base_image" label="基础运行镜像" style={{ flex: 1 }} rules={[{ required: true, message: "请输入镜像" }]}>
-                <AntdInput placeholder="pytorch:2.3.1-cuda12.1" />
+              <Form.Item
+                name="base_image"
+                label="基础运行镜像(下拉为本节点已安装的镜像,可手动输入)"
+                style={{ flex: 1 }}
+                rules={[{ required: true, message: "请选择或输入镜像" }]}
+              >
+                <AntdSelect
+                  showSearch
+                  mode="tags"
+                  maxCount={1}
+                  placeholder={imagesLoading ? "正在获取节点镜像…" : nodeImages.length ? "选择已安装的镜像" : "节点无已列出镜像,手动输入"}
+                  tokenSeparators={[]}
+                  options={nodeImages.map((image) => ({ value: image.name, label: `${image.name}(${image.size})` }))}
+                  onChange={(value: unknown) => {
+                    const picked = Array.isArray(value) ? (value[value.length - 1] as string) ?? "" : String(value ?? "");
+                    form.setFieldValue("base_image", picked);
+                  }}
+                  getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
+                />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(prev, next) => prev.node_id !== next.node_id}>
+                {() => null}
               </Form.Item>
               <Form.Item name="gpu_device" label="GPU 设备(可空)" style={{ width: 160 }}>
                 <AntdInput placeholder="0 / 0,1 / all" />
               </Form.Item>
             </Flex>
+            <Form.Item noStyle shouldUpdate={(prev, next) => prev.node_id !== next.node_id}>
+              {({ getFieldValue }) => {
+                const currentNode = getFieldValue("node_id");
+                return (
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+                    {currentNode
+                      ? nodeImages.length
+                        ? `节点共 ${nodeImages.length} 个本地镜像;离线环境不会自动拉取,请选择已安装的。`
+                        : "未获取到节点镜像列表,可手动输入镜像名。"
+                      : "选择节点后自动加载该节点已安装的镜像。"}
+                  </Typography.Text>
+                );
+              }}
+            </Form.Item>
             <Flex gap={8}>
               <Form.Item name="host_port" label="宿主端口(留空自动分配)" style={{ width: 200 }}>
                 <InputNumber min={1} max={65535} style={{ width: "100%" }} placeholder="自动" />
@@ -490,8 +559,15 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 <InputNumber min={1} max={3600} style={{ width: "100%" }} />
               </Form.Item>
             </Flex>
-            <Form.Item name="start_cmd" label="启动命令(容器内 sh -c 执行)" rules={[{ required: true, message: "请输入启动命令" }]}>
-              <AntdInput placeholder="python -m uvicorn app:app --port 8000" />
+            <Form.Item
+              name="start_cmd"
+              label="启动命令(可空)"
+              tooltip="留空 = 使用镜像自带 ENTRYPOINT(如 goldwind runtime 镜像);填写则以 sh -c 执行,如 arm 版镜像需显式 bash /entrypoint/entrypoint.sh"
+            >
+              <AntdInput placeholder="留空用镜像 ENTRYPOINT;或如 bash /entrypoint/entrypoint.sh" />
+            </Form.Item>
+            <Form.Item name="env_template" label="环境变量(每行 KEY=VALUE,如 SERVER_PORT/TZ/FTP_*)">
+              <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT=20011\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
             </Form.Item>
             <Flex gap={8}>
               <Form.Item name="response_mode" label="响应模式" tooltip="callback=附录N 异步协议:picAnalyse 只回 ACK,结果由服务回调平台的 picAnalyseRetNotify 端点">

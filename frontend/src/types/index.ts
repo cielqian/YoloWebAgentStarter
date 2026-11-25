@@ -538,6 +538,7 @@ export interface ServiceDeployConfig {
   gpu_device: string | null;
   response_mode: "sync" | "callback";
   callback_timeout_s?: number;
+  env?: Record<string, string>;
   task_type_map: Record<string, string>;
 }
 

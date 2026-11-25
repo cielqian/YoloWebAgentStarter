@@ -1037,8 +1037,7 @@ class ServiceManager:
         if not 1 <= container_port <= 65535:
             raise TaskError(400, "spec.container_port must be 1-65535")
         start_cmd = str(spec.get("start_cmd") or "").strip()
-        if not start_cmd:
-            raise TaskError(400, "spec.start_cmd is required")
+        # start_cmd 可空:空则使用镜像自带 ENTRYPOINT/CMD(如 goldwind runtime 镜像)
         gpu_device = spec.get("gpu_device")
         if gpu_device is not None:
             gpu_device = str(gpu_device).strip() or None
@@ -1137,11 +1136,25 @@ class ServiceManager:
                 "-v", f"{deploy_dir}:/workspace",
                 "-w", "/workspace",
             ]
+            # 常用伴随挂载:部署包内 logs/ 与 whl/(存在才挂);宿主机时区只读挂载
+            if (deploy_dir / "logs").is_dir():
+                command += ["-v", f"{deploy_dir / 'logs'}:/logs"]
+            if (deploy_dir / "whl").is_dir():
+                command += ["-v", f"{deploy_dir / 'whl'}:/whl"]
+            if Path("/etc/localtime").exists():
+                command += ["-v", "/etc/localtime:/etc/localtime:ro"]
+            if Path("/usr/share/zoneinfo").exists():
+                command += ["-v", "/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]
             if spec.get("gpu_device"):
                 command += ["--gpus", f"device={spec['gpu_device']}" if spec["gpu_device"] != "all" else "all"]
             for key, value in (spec.get("env") or {}).items():
                 command += ["-e", f"{key}={value}"]
-            command += [spec["base_image"], "sh", "-c", spec["start_cmd"]]
+            if spec.get("start_cmd"):
+                # 显式命令:以 sh -c 执行(如 bash /entrypoint/entrypoint.sh)
+                command += [spec["base_image"], "sh", "-c", spec["start_cmd"]]
+            else:
+                # 空命令:使用镜像自带 ENTRYPOINT/CMD(如 goldwind runtime 镜像)
+                command += [spec["base_image"]]
             result = self._docker(command, timeout=300)
             if result.returncode != 0:
                 raise RuntimeError(f"docker run failed: {result.stderr.strip()[:400]}")
@@ -1214,6 +1227,22 @@ class ServiceManager:
     @staticmethod
     def _docker(args: list[str], timeout: int = 60) -> subprocess.CompletedProcess[str]:
         return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout)
+
+    @staticmethod
+    def list_images() -> list[dict[str, Any]]:
+        """节点上已安装的镜像(供平台下拉选择;离线节点默认镜像已预装)。"""
+
+        if not _docker_available():
+            return []
+        result = ServiceManager._docker(["images", "--format", "{{.Repository}}:{{.Tag}}\t{{.ID}}\t{{.Size}}"], timeout=30)
+        if result.returncode != 0:
+            return []
+        images: list[dict[str, Any]] = []
+        for line in result.stdout.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 3 and parts[0] and parts[1] != "<none>":
+                images.append({"name": parts[0], "id": parts[1], "size": parts[2]})
+        return images
 
     def _image_present(self, image: str) -> bool:
         return self._docker(["image", "inspect", image], timeout=30).returncode == 0
@@ -1412,6 +1441,9 @@ def make_handler(token: str) -> type[BaseHTTPRequestHandler]:
                     return
                 if segments == ["services"]:
                     self._send(200, service_manager.list())
+                    return
+                if segments == ["images"]:
+                    self._send(200, {"images": service_manager.list_images()})
                     return
                 if len(segments) == 2 and segments[0] == "services":
                     self._send(200, service_manager.status(segments[1]))

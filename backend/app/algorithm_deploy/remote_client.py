@@ -63,6 +63,14 @@ def create_service(node: dict, spec: dict) -> dict:
     return _call(node, "POST", "/services", timeout=_POLL_TIMEOUT, json_body=spec)
 
 
+def list_images(node: dict) -> list[dict]:
+    """节点上已安装的 Docker 镜像(向导下拉数据源)。"""
+
+    payload = _call(node, "GET", "/images", timeout=_POLL_TIMEOUT)
+    images = payload.get("images") or []
+    return [item for item in images if isinstance(item, dict) and item.get("name")]
+
+
 def upload_workspace(node: dict, service_id: str, archive: Path) -> dict:
     return _call(
         node,
