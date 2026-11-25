@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Alert,
   AutoComplete,
@@ -37,6 +37,9 @@ const PLACEHOLDER_HELP: Array<[string, string]> = [
   ["{{callback_port}}", "平台回调端口(附录N requestHostPort)"],
   ["{{image_normal_url}}", "判别基准图 URL(附录N imageNormalUrlPath,可空)"],
 ];
+
+/** 接口地址模板默认值;节点 IP 或宿主端口未知时保留占位符,由后端调用时解析。 */
+const URL_TEMPLATE_DEFAULT = "http://{{host}}:{{port}}/picAnalyse";
 
 const STATUS_TAGS: Record<string, { color: string; label: string }> = {
   creating: { color: "processing", label: "创建中" },
@@ -301,6 +304,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const [modelSource, setModelSource] = useState<"platform" | "upload">("platform");
   const [uploading, setUploading] = useState(false);
   const [uploadedModel, setUploadedModel] = useState<{ id: string; name: string; version: string; format: string } | null>(null);
+  // 上次自动生成的接口地址默认值;用于判断用户是否自定义过 url_template
+  const lastUrlDefault = useRef(URL_TEMPLATE_DEFAULT);
 
   useEffect(() => {
     if (!open) {
@@ -311,6 +316,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       setPickedPath("");
       setModelSource("platform");
       setUploadedModel(null);
+      lastUrlDefault.current = URL_TEMPLATE_DEFAULT;
       form.resetFields();
     }
   }, [open, form]);
@@ -464,6 +470,27 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const onlineNodes = nodes.filter((node) => node.status === "online" && node.services_supported);
   const selectedNode = onlineNodes.find((node) => node.id === form.getFieldValue("node_id"));
 
+  /** 接口地址默认值:代入上一步的部署节点 IP 与宿主端口(显式填写或预检分配);端口未知时退回占位符。 */
+  const defaultUrlTemplate = () => {
+    let host = "";
+    try {
+      host = selectedNode ? new URL(selectedNode.url).hostname : "";
+    } catch {
+      host = "";
+    }
+    const port = form.getFieldValue("host_port") ?? precheck?.port ?? null;
+    return host && port ? `http://${host}:${port}/picAnalyse` : URL_TEMPLATE_DEFAULT;
+  };
+
+  /** 进入调用与解析步骤:默认地址跟随上一步的节点/端口刷新,但用户已自定义的不覆盖。 */
+  const goToParseStep = () => {
+    const next = defaultUrlTemplate();
+    const current = String(form.getFieldValue("url_template") || "");
+    if (!current || current === lastUrlDefault.current) form.setFieldValue("url_template", next);
+    lastUrlDefault.current = next;
+    setStep(1);
+  };
+
   return (
     <Modal
       title="新增算法服务"
@@ -493,7 +520,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           }
         }}
         initialValues={{
-          url_template: "http://{{host}}:{{port}}/picAnalyse",
+          url_template: URL_TEMPLATE_DEFAULT,
           root_path: "$.detections[*]",
           label_path: "label",
           score_path: "score",
@@ -627,7 +654,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             )}
             <Space style={{ marginTop: 4 }}>
               <AntdButton loading={precheckBusy} onClick={() => void runPrecheck()}>启动预检</AntdButton>
-              <AntdButton type="primary" onClick={() => setStep(1)}>下一步:调用与解析</AntdButton>
+              <AntdButton type="primary" onClick={() => goToParseStep()}>下一步:调用与解析</AntdButton>
             </Space>
           </>
         ) : (
@@ -637,7 +664,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
               name="url_template"
               label="接口地址模板"
               rules={[{ required: true, message: "请输入 URL 模板" }]}
-              extra="默认指向所选 Agent 节点与分配端口:{{host}} = 节点 IP,{{port}} = 分配的宿主端口"
+              extra="默认已代入上一步的节点 IP 与宿主端口;也可改回占位符 {{host}}(节点 IP)/{{port}}(宿主端口),调用时由系统解析"
             >
               <AntdInput placeholder="http://{{host}}:{{port}}/picAnalyse" />
             </Form.Item>
