@@ -268,6 +268,77 @@ def precheck_service(payload: ServicePrecheckRequest, session: Session = Depends
     return deploy_service.precheck(session, settings, payload.model_id, payload.node_id, payload.base_image, payload.port)
 
 
+@router.post("/models/upload", status_code=201)
+async def upload_model_file(
+    request: Request,
+    file: UploadFile = File(...),
+    name: str = Query(default="", max_length=255),
+    version: str = Query(default="v1", max_length=64),
+    dataset_id: str = Query(default="", max_length=64),
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+):
+    """新增算法服务的本地上传模型:onnx/om 落入平台模型库并注册 ModelVersion。
+
+    dataset_id 必填:上传模型没有自带类别表,部署组包(inferencer 模板)的
+    类别来自所选数据集的类别库。
+    """
+
+    from pathlib import Path
+
+    from sqlalchemy import func, select
+
+    from app.core.models import ClassLabel, Dataset, ModelVersion
+
+    model_name = name.strip() or Path(file.filename or "model").stem
+    model_version = version.strip() or "v1"
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in (".onnx", ".om"):
+        raise ValidationError("model_upload_format", "仅支持上传 .onnx 或 .om 模型文件。")
+    if not dataset_id or session.get(Dataset, dataset_id) is None:
+        raise ValidationError("model_upload_dataset_required", "必须选择一个平台数据集(用于确定类别表)。")
+    class_count = session.scalar(select(func.count()).select_from(ClassLabel).where(ClassLabel.dataset_id == dataset_id)) or 0
+    if not class_count:
+        raise ValidationError("algorithm_deploy_classes_missing", "所选数据集没有类别,无法注册模型。")
+    content = await file.read(settings.max_upload_bytes + 1)
+    if len(content) > settings.max_upload_bytes:
+        raise ValidationError("upload_too_large", f"模型文件超过 {settings.max_upload_bytes // (1024 * 1024)} MB 上限。")
+    if not content:
+        raise ValidationError("model_upload_empty", "模型文件为空。")
+    model_format = suffix.lstrip(".")
+    model = ModelVersion(
+        id=new_id("mdl"),
+        name=model_name,
+        version=model_version,
+        source="exported",
+        artifact_type=model_format,
+        format=model_format,
+        task_type=session.get(Dataset, dataset_id).task_type,
+        engine_type="onnxruntime" if model_format == "onnx" else "acllite",
+        model_path="",
+        status="active",
+        metrics_json={},
+        notes="新增算法服务时本地上传",
+        dataset_id=dataset_id,
+    )
+    session.add(model)
+    session.flush()
+    destination = storage.copy_model_artifact_from_bytes(content, model.id, f"model.{model_format}")
+    model.model_path = str(destination)
+    session.commit()
+    session.refresh(model)
+    return {
+        "id": model.id,
+        "name": model.name,
+        "version": model.version,
+        "format": model.format,
+        "dataset_id": model.dataset_id,
+        "task_type": model.task_type,
+        "class_count": class_count,
+    }
+
+
 @router.post("/services", response_model=AlgorithmServiceResponse, status_code=201)
 def post_service(
     payload: AlgorithmServiceCreate,

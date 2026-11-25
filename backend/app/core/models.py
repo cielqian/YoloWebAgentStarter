@@ -267,7 +267,7 @@ class ModelVersion(Base, TimestampMixin):
         UniqueConstraint("training_task_id", "artifact_type", name="uq_model_version_training_artifact"),
         CheckConstraint("source IN ('training_task', 'exported')", name="ck_model_version_source"),
         CheckConstraint("artifact_type IN ('best', 'last', 'onnx')", name="ck_model_version_artifact_type"),
-        CheckConstraint("format IN ('pt', 'onnx')", name="ck_model_version_format"),
+        CheckConstraint("format IN ('pt', 'onnx', 'om')", name="ck_model_version_format"),
         CheckConstraint("status IN ('active', 'archived')", name="ck_model_version_status"),
         CheckConstraint("task_type IN ('detect', 'segment', 'obb', 'classify', 'pose')", name="ck_model_version_task_type"),
     )

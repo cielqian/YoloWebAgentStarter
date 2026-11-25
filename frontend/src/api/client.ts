@@ -476,6 +476,14 @@ export const api = {
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
   listDeployNodeImages: (nodeId: string) =>
     request<{ images: Array<{ name: string; id: string; size: string }> }>(`/api/algorithm-test/deploy/nodes/${nodeId}/images`),
+  uploadModelForService: async (file: File, name: string, version: string, datasetId: string) => {
+    const form = new FormData();
+    form.append("file", file);
+    const params = new URLSearchParams({ name, version, dataset_id: datasetId });
+    return uploadForm<{ id: string; name: string; version: string; format: string; class_count: number }>(
+      `/api/algorithm-test/models/upload?${params.toString()}`, form,
+    );
+  },
   createDeployNode: (name: string, url: string, token: string) =>
     request<TrainingNode>("/api/algorithm-test/deploy/nodes", json({ name, url, token, enabled: true })),
   deleteDeployNode: (nodeId: string) => request<void>(`/api/algorithm-test/deploy/nodes/${nodeId}`, { method: "DELETE" }),

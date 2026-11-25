@@ -384,10 +384,18 @@ class Storage:
         source = source.expanduser().resolve()
         if not source.is_file():
             raise ValidationError("model_file_missing", "The model artifact does not exist on disk.")
+        return self._write_model_artifact(source.read_bytes(), model_id, file_name)
+
+    def copy_model_artifact_from_bytes(self, content: bytes, model_id: str, file_name: str) -> Path:
+        """上传模型直接落盘(与 copy_model_artifact 同目录与安全约束)。"""
+
+        return self._write_model_artifact(content, model_id, file_name)
+
+    def _write_model_artifact(self, content: bytes, model_id: str, file_name: str) -> Path:
         destination = (self.model_version_dir(model_id) / Path(file_name).name).resolve()
         if not _is_within(destination, self.model_version_dir(model_id).resolve()):
             raise ValidationError("unsafe_path", "Model artifact path escapes the managed model directory.")
-        shutil.copy2(source, destination)
+        destination.write_bytes(content)
         return destination
 
     def remove_model_version(self, model_id: str) -> None:

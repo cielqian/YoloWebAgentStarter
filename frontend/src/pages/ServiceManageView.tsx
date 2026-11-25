@@ -10,6 +10,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
   Select as AntdSelect,
   Space,
   Spin,
@@ -17,12 +18,13 @@ import {
   Table,
   Tag as AntdTag,
   Typography,
+  Upload,
   type TableProps,
 } from "antd";
-import { ReloadOutlined } from "@ant-design/icons";
+import { ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { Toast } from "../components/Toast";
-import type { AlgorithmService, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
+import type { AlgorithmService, Dataset, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
 
 const PLACEHOLDER_HELP: Array<[string, string]> = [
   ["{{host}}", "所选 Agent 节点 IP"],
@@ -294,6 +296,10 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const [imagesLoading, setImagesLoading] = useState(false);
   const [treeData, setTreeData] = useState<unknown>(null);
   const [pickedPath, setPickedPath] = useState("");
+  const [modelSource, setModelSource] = useState<"platform" | "upload">("platform");
+  const [uploadDatasets, setUploadDatasets] = useState<Dataset[]>([]);
+  const [uploading, setUploading] = useState(false);
+  const [uploadedModel, setUploadedModel] = useState<{ id: string; name: string; version: string; format: string; class_count: number } | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -302,9 +308,17 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       setParsedPreview("");
       setTreeData(null);
       setPickedPath("");
+      setModelSource("platform");
+      setUploadedModel(null);
       form.resetFields();
     }
   }, [open, form]);
+
+  useEffect(() => {
+    if (open && modelSource === "upload" && !uploadDatasets.length) {
+      api.listDatasets().then(setUploadDatasets).catch(() => setUploadDatasets([]));
+    }
+  }, [open, modelSource, uploadDatasets.length]);
 
   const runPrecheck = async () => {
     const values = await form.validateFields(["model_id", "node_id", "base_image"]);
@@ -489,6 +503,17 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
               <AntdInput placeholder="例如:crack-detect-v3" autoFocus />
             </Form.Item>
+            <Form.Item label="模型文件来源">
+              <Segmented
+                value={modelSource}
+                onChange={(value) => setModelSource(value as "platform" | "upload")}
+                options={[
+                  { value: "platform", label: "平台选择" },
+                  { value: "upload", label: "本地上传" },
+                ]}
+              />
+            </Form.Item>
+            {modelSource === "platform" ? (
             <Form.Item name="model_id" label="算法模型(仅 ONNX / OM 可部署)" rules={[{ required: true, message: "请选择模型" }]}>
               <AntdSelect
                 placeholder={models.length ? "选择模型" : "没有可部署的模型(PT 请先导出 ONNX)"}
@@ -496,6 +521,28 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
               />
             </Form.Item>
+            ) : (
+              <ModelUploadPanel
+                datasets={uploadDatasets}
+                uploading={uploading}
+                uploadedModel={uploadedModel}
+                onUpload={async (file, name, version, datasetId) => {
+                  setUploading(true);
+                  try {
+                    const created = await api.uploadModelForService(file, name, version, datasetId);
+                    setUploadedModel(created);
+                    form.setFieldValue("model_id", created.id);
+                    onNotify(`模型「${created.name} ${created.version}」已上传注册(${created.format.toUpperCase()},类别 ${created.class_count} 个),已选为本服务的模型。`);
+                    return created;
+                  } catch (reason) {
+                    onError(reason instanceof Error ? reason.message : "模型上传失败");
+                    return null;
+                  } finally {
+                    setUploading(false);
+                  }
+                }}
+              />
+            )}
             <Form.Item name="node_id" label="服务器节点(Agent)" rules={[{ required: true, message: "请选择节点" }]}>
               <AntdSelect
                 placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.1)"}
@@ -887,5 +934,93 @@ function AlgorithmUpdateModal({ open, models, busy, onClose, onResult, onError, 
         </Flex>
       </Form>
     </Modal>
+  );
+}
+
+/** 本地上传模型:onnx/om + 名称/版本 + 关联数据集(定类别),上传后自动选中。 */
+function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
+  datasets: Dataset[];
+  uploading: boolean;
+  uploadedModel: { id: string; name: string; version: string; format: string; class_count: number } | null;
+  onUpload: (file: File, name: string, version: string, datasetId: string) => Promise<{ id: string } | null>;
+}) {
+  const [file, setFile] = useState<File | null>(null);
+  const [name, setName] = useState("");
+  const [version, setVersion] = useState("v1");
+  const [datasetId, setDatasetId] = useState<string>();
+  const [error, setError] = useState("");
+
+  const submit = async () => {
+    if (!file) {
+      setError("请选择 .onnx 或 .om 模型文件。");
+      return;
+    }
+    if (file.name.toLowerCase().endsWith(".onnx") === false && file.name.toLowerCase().endsWith(".om") === false) {
+      setError("仅支持 .onnx 或 .om 文件。");
+      return;
+    }
+    if (!datasetId) {
+      setError("请选择关联数据集(用于确定类别表)。");
+      return;
+    }
+    setError("");
+    const result = await onUpload(file, name.trim() || file.name.replace(/\.(onnx|om)$/i, ""), version.trim() || "v1", datasetId);
+    if (result) {
+      setFile(null);
+      setName("");
+    }
+  };
+
+  if (uploadedModel) {
+    return (
+      <Alert
+        type="success"
+        showIcon
+        title={`已上传并注册:${uploadedModel.name} ${uploadedModel.version}(${uploadedModel.format.toUpperCase()})`}
+        description={`类别 ${uploadedModel.class_count} 个;本服务将使用该模型部署。可继续上传替换。`}
+      />
+    );
+  }
+
+  return (
+    <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: 12, marginBottom: 8 }}>
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 8 }} />}
+      <Upload.Dragger
+        multiple={false}
+        maxCount={1}
+        accept=".onnx,.om"
+        beforeUpload={() => false}
+        fileList={file ? [{ uid: "-1", name: file.name, status: "done" }] : []}
+        onRemove={() => setFile(null)}
+        onChange={({ fileList }) => {
+          const picked = fileList[0]?.originFileObj ?? null;
+          if (picked) setFile(picked as File);
+        }}
+      >
+        <p className="ant-upload-drag-icon"><UploadOutlined /></p>
+        <p className="ant-upload-text">拖拽 .onnx / .om 模型文件到此处,或点击选择</p>
+        <p className="ant-upload-hint">上传后注册进平台模型库并自动选中</p>
+      </Upload.Dragger>
+      <Flex gap={8} style={{ marginTop: 12 }}>
+        <Form.Item noStyle>
+          <AntdInput style={{ width: 220 }} placeholder="模型名称(默认文件名)" value={name} onChange={(event) => setName(event.target.value)} />
+        </Form.Item>
+        <Form.Item noStyle>
+          <AntdInput style={{ width: 110 }} placeholder="版本" value={version} onChange={(event) => setVersion(event.target.value)} />
+        </Form.Item>
+        <Form.Item noStyle style={{ flex: 1 }}>
+          <AntdSelect
+            style={{ width: "100%" }}
+            placeholder="关联数据集(确定类别表)"
+            value={datasetId}
+            onChange={setDatasetId}
+            showSearch
+            optionFilterProp="label"
+            options={datasets.map((item) => ({ value: item.id, label: `${item.name}(${item.class_count} 类别)` }))}
+          />
+        </Form.Item>
+        <AntdButton type="primary" loading={uploading} disabled={!file || !datasetId} onClick={() => void submit()}>上传注册</AntdButton>
+      </Flex>
+    </div>
   );
 }
