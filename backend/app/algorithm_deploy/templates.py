@@ -43,8 +43,13 @@ def build_workspace(
     iou_threshold: float,
     sessions: int,
     img_size: int,
+    model_rel_dir: str = "",
 ) -> Path:
-    """组装部署工作区,返回 common_service_onnx 目录;同 tag 重复部署会整体重建。"""
+    """组装部署工作区,返回 common_service_onnx 目录;同 tag 重复部署会整体重建。
+
+    model_rel_dir: 模型在 common_service_onnx 内的相对目录(容器视角即
+    /workspace/<model_rel_dir>);空 = 工程默认规则 models/<tag>。
+    """
 
     source = source_code_dir / "common_service_onnx"
     if not source.is_dir():
@@ -55,7 +60,11 @@ def build_workspace(
         shutil.rmtree(workspace)
     shutil.copytree(source, workspace, ignore=_SOURCE_IGNORE)
 
-    model_dir = workspace / "models" / tag
+    # 模型目录:用户自定义(禁止逃逸 workspace)或工程默认 models/<tag>
+    safe_rel = (model_rel_dir or "").strip().strip("/").replace("\\", "/")
+    if safe_rel and (Path(safe_rel).is_absolute() or ".." in Path(safe_rel).parts):
+        raise ValidationError("algorithm_model_dir_invalid", "模型目录必须是 common_service_onnx 内的相对路径。")
+    model_dir = workspace / (safe_rel or Path("models") / tag)
     model_dir.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(model_src, model_dir / f"model.{model_format}")
 
