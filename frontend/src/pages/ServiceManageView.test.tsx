@@ -46,6 +46,7 @@ const apiMocks = vi.hoisted(() => ({
   listAlgorithmServices: vi.fn(),
   listModels: vi.fn(),
   listDeployNodes: vi.fn(),
+  listDeployNodeImages: vi.fn(),
   precheckAlgorithmService: vi.fn(),
   createAlgorithmService: vi.fn(),
   stopAlgorithmService: vi.fn(),
@@ -90,6 +91,26 @@ const clickByText = (text: string) => {
   const target = Array.from(document.querySelectorAll("button")).find((item) => (item.textContent ?? "").replace(/\s+/g, "").includes(text.replace(/\s+/g, "")));
   if (!target) throw new Error(`button "${text}" not found`);
   act(() => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+};
+
+/** React 受控 input 的原生赋值(绕过只读 value setter)。 */
+const setInputValue = (placeholder: string, value: string) => {
+  const input = Array.from(document.body.querySelectorAll("input")).find((item) => item.placeholder === placeholder) as HTMLInputElement | undefined;
+  if (!input) throw new Error(`input "${placeholder}" not found`);
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  setter.call(input, value);
+  act(() => { input.dispatchEvent(new Event("input", { bubbles: true })); });
+};
+
+/** 打开第 index 个下拉(模型/节点/…),点选含指定文本的选项(antd v6:mousedown 落在内部 input 触发 toggle,选项类仍是 -item-option)。 */
+const pickSelectOption = (selectIndex: number, optionText: string) => {
+  const root = document.body.querySelectorAll(".ant-select")[selectIndex] as HTMLElement;
+  if (!root) throw new Error(`select #${selectIndex} not found`);
+  const target = (root.querySelector("input") ?? root) as HTMLElement;
+  act(() => { target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+  const options = Array.from(document.body.querySelectorAll(".ant-select-item-option")).filter((item) => (item.textContent ?? "").includes(optionText));
+  if (!options.length) throw new Error(`option "${optionText}" not found`);
+  act(() => { (options[options.length - 1] as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
 
 describe("ServiceManageView 算法服务管理", () => {
@@ -151,6 +172,46 @@ describe("ServiceManageView 算法服务管理", () => {
     act(() => { (clickRow as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => {});
     expect(document.body.textContent).toContain("设为类别");
+  });
+
+  /** 走完第一步必填项(名称/模型/节点/镜像),进入第二步。 */
+  const fillStep1AndAdvance = async () => {
+    apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
+    render();
+    await act(async () => {});
+    clickByText("新增服务");
+    await act(async () => {});
+    setInputValue("例如:crack-detect-v3", "svc-e2e");
+    pickSelectOption(0, "yolo11n-crack");
+    await act(async () => {});
+    pickSelectOption(1, "node-01");
+    await act(async () => {});
+    await act(async () => {});
+    pickSelectOption(2, "pytorch:2.3.1");
+    clickByText("下一步:调用与解析");
+    await act(async () => {});
+  };
+
+  it("新增向导:开始部署实时预检,通过后提交创建", async () => {
+    apiMocks.precheckAlgorithmService.mockResolvedValue({ ok: true, issues: [], port: 20011 });
+    apiMocks.createAlgorithmService.mockResolvedValue(service);
+    await fillStep1AndAdvance();
+    clickByText("开始部署");
+    await act(async () => {});
+    expect(apiMocks.precheckAlgorithmService).toHaveBeenCalledWith({ model_id: "mdl1", node_id: "node-1", base_image: "pytorch:2.3.1", port: null });
+    expect(apiMocks.createAlgorithmService).toHaveBeenCalled();
+    const payload = apiMocks.createAlgorithmService.mock.calls[0][0];
+    expect(payload.name).toBe("svc-e2e");
+    expect(payload.parse_config.type_class_map).toEqual({});
+  });
+
+  it("新增向导:预检失败时开始部署给出原因且不提交", async () => {
+    apiMocks.precheckAlgorithmService.mockResolvedValue({ ok: false, issues: [{ code: "port_error", message: "端口被占用" }] });
+    await fillStep1AndAdvance();
+    clickByText("开始部署");
+    await act(async () => {});
+    expect(apiMocks.createAlgorithmService).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("预检未通过:端口被占用");
   });
 
   it("打开日志抽屉", async () => {

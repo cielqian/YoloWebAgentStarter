@@ -491,6 +491,36 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
     setStep(1);
   };
 
+  /** 开始部署:实时重跑预检(节点可达/端口/镜像白名单),通过才提交;不再依赖第一步是否手动预检过。 */
+  const precheckThenSubmit = async () => {
+    setPrecheckBusy(true);
+    try {
+      let values: { model_id: string; node_id: string; base_image: string };
+      try {
+        values = await form.validateFields(["model_id", "node_id", "base_image"]);
+      } catch {
+        setStep(0); // 必填项缺失:回第一步,antd 在对应字段上标红
+        return;
+      }
+      const result = await api.precheckAlgorithmService({
+        model_id: values.model_id,
+        node_id: values.node_id,
+        base_image: values.base_image,
+        port: form.getFieldValue("host_port") ?? null,
+      });
+      setPrecheck(result);
+      if (!result.ok) {
+        onError(`预检未通过:${result.issues.map((issue) => issue.message).join(";")}`);
+        return;
+      }
+      await submit();
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : "预检失败");
+    } finally {
+      setPrecheckBusy(false);
+    }
+  };
+
   return (
     <Modal
       title="新增算法服务"
@@ -534,7 +564,9 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           model_target_dir: "",
           env_template: "SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nPYTHONUNBUFFERED=1",
         }}>
-        {step === 0 ? (
+        {/* 两步都保持挂载、仅切换显示:antd v6 的 validateFields/getFieldsValue 只覆盖
+            挂载字段,卸载另一步会让 submit 拿不到 name/model_id 等第一步的值 */}
+        <div style={{ display: step === 0 ? undefined : "none" }}>
           <>
             <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
               <AntdInput placeholder="例如:crack-detect-v3" autoFocus />
@@ -657,7 +689,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
               <AntdButton type="primary" onClick={() => goToParseStep()}>下一步:调用与解析</AntdButton>
             </Space>
           </>
-        ) : (
+        </div>
+        <div style={{ display: step === 1 ? undefined : "none" }}>
           <>
             <Alert type="info" showIcon style={{ marginBottom: 12 }} title={<>占位符:{PLACEHOLDER_HELP.map(([token, desc]) => <AntdTag key={token} style={{ marginInlineEnd: 4 }}>{token} {desc}</AntdTag>)}</>} />
             <Form.Item
@@ -751,10 +784,10 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             {parsedPreview && <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 140, overflow: "auto" }}>{parsedPreview}</pre>}
             <Space style={{ marginTop: 12 }}>
               <AntdButton onClick={() => setStep(0)}>上一步</AntdButton>
-              <AntdButton type="primary" disabled={busy || !precheck?.ok} onClick={() => void submit()}>开始部署</AntdButton>
+              <AntdButton type="primary" loading={precheckBusy} disabled={busy} onClick={() => void precheckThenSubmit()}>开始部署</AntdButton>
             </Space>
           </>
-        )}
+        </div>
       </Form>
     </Modal>
   );
