@@ -61,11 +61,15 @@ def push_update(
             "algorithm_serving_code_missing",
             "未配置算法服务源码目录(YWA_ALGO_DEPLOY_SOURCE_DIR,需包含 common_service_onnx/)。",
         )
-    classes = [item.name for item in session.scalars(
-        select(ClassLabel).where(ClassLabel.dataset_id == model.dataset_id).order_by(ClassLabel.class_index)
-    )] if model.dataset_id else []
-    if not classes:
-        raise ValidationError("algorithm_deploy_classes_missing", "模型未关联含类别的数据集,无法组包。")
+    # 类别仅作 inferencer 模板默认映射;缺失时模板容错(输出 str(index)),
+    # 端到端比对类别以测试数据集标注为准
+    embedded = (model.metrics_json or {}).get("classes")
+    if isinstance(embedded, list) and embedded:
+        classes = [str(item) for item in embedded]
+    else:
+        classes = [item.name for item in session.scalars(
+            select(ClassLabel).where(ClassLabel.dataset_id == model.dataset_id).order_by(ClassLabel.class_index)
+        )] if model.dataset_id else []
 
     workspace_root = storage.data_dir / "algorithm-deploy" / f"update_{uuid.uuid4().hex[:8]}"
     workspace_root.mkdir(parents=True, exist_ok=True)

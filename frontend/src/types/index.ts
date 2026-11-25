@@ -525,6 +525,8 @@ export interface ServiceParseConfig {
   bbox_path: string;
   bbox_format: "xyxy" | "xywh_topleft" | "xywh_center";
   polygon_path?: string | null;
+  /** 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文)。 */
+  type_class_map?: Record<string, string>;
 }
 
 export interface ServiceDeployConfig {
@@ -533,6 +535,8 @@ export interface ServiceDeployConfig {
   container_port: number | null;
   host_port: number | null;
   start_cmd: string;
+  /** 模型在容器内 /workspace(common_service_onnx)下的相对目录;空 = 工程默认 models/<tag>。 */
+  model_target_dir?: string;
   health_timeout_s: number;
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string | null;

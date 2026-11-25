@@ -68,22 +68,26 @@ def check_node_services(node: dict[str, Any]) -> dict[str, Any]:
 
 
 def _model_classes(session: Session, model: ModelVersion) -> list[str]:
-    """部署组包的类别表:优先模型自带的类别(本地上传时手动输入,存 metrics_json.classes,
-    顺序即训练时的 class index);否则回退模型关联数据集的类别库。"""
+    """部署组包的类别表(仅 inferencer 模板的默认映射,非测试比对依据):
+
+    - 模型自带(历史手动上传,存 metrics_json.classes)优先;
+    - 否则若关联训练数据集,取其类别库;
+    - 都没有则返回空列表——inferencer 模板对越界 index 已容错(输出 str(index)),
+      端到端比对的类别权威来源是测试数据集的标注,与服务内部映射无关。
+    """
 
     embedded = (model.metrics_json or {}).get("classes")
     if isinstance(embedded, list) and embedded:
         return [str(item) for item in embedded]
-    if not model.dataset_id:
-        raise ValidationError("algorithm_deploy_classes_missing", "模型未关联数据集,也未携带类别表(本地上传时请填写类别列表)。")
-    rows = list(
-        session.scalars(
-            select(ClassLabel).where(ClassLabel.dataset_id == model.dataset_id).order_by(ClassLabel.class_index)
+    if model.dataset_id:
+        rows = list(
+            session.scalars(
+                select(ClassLabel).where(ClassLabel.dataset_id == model.dataset_id).order_by(ClassLabel.class_index)
+            )
         )
-    )
-    if not rows:
-        raise ValidationError("algorithm_deploy_classes_missing", "模型关联的数据集没有类别。")
-    return [item.name for item in rows]
+        if rows:
+            return [item.name for item in rows]
+    return []
 
 
 def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], requested: int | None) -> int:

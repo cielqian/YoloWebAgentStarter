@@ -24,7 +24,7 @@ import {
 import { ReloadOutlined, UploadOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { Toast } from "../components/Toast";
-import type { AlgorithmService, Dataset, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
+import type { AlgorithmService, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
 
 const PLACEHOLDER_HELP: Array<[string, string]> = [
   ["{{host}}", "所选 Agent 节点 IP"],
@@ -62,11 +62,13 @@ interface WizardValues {
   host_port: number | null;
   container_port: number | null;
   start_cmd: string;
+  model_target_dir: string;
   health_timeout_s: number;
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string;
   response_mode: "sync" | "callback";
   callback_timeout_s: number;
+  type_class_map: string;
   env_template: string;
 }
 
@@ -297,9 +299,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const [treeData, setTreeData] = useState<unknown>(null);
   const [pickedPath, setPickedPath] = useState("");
   const [modelSource, setModelSource] = useState<"platform" | "upload">("platform");
-  const [uploadDatasets, setUploadDatasets] = useState<Dataset[]>([]);
   const [uploading, setUploading] = useState(false);
-  const [uploadedModel, setUploadedModel] = useState<{ id: string; name: string; version: string; format: string; class_count: number } | null>(null);
+  const [uploadedModel, setUploadedModel] = useState<{ id: string; name: string; version: string; format: string } | null>(null);
 
   useEffect(() => {
     if (!open) {
@@ -313,12 +314,6 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       form.resetFields();
     }
   }, [open, form]);
-
-  useEffect(() => {
-    if (open && modelSource === "upload" && !uploadDatasets.length) {
-      api.listDatasets().then(setUploadDatasets).catch(() => setUploadDatasets([]));
-    }
-  }, [open, modelSource, uploadDatasets.length]);
 
   const runPrecheck = async () => {
     const values = await form.validateFields(["model_id", "node_id", "base_image"]);
@@ -417,6 +412,19 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
         .trim();
       env[key] = value;
     }
+    // 附录N 回调模式:type=类别名 逐行解析;比对前把服务报文 type 翻译成测试数据集的类别名
+    const typeClassMap: Record<string, string> = {};
+    for (const line of (values.type_class_map || "").split("\n")) {
+      const trimmed = line.trim();
+      if (!trimmed || trimmed.startsWith("#")) continue;
+      const separator = trimmed.indexOf("=");
+      if (separator <= 0) {
+        onError(`类别映射格式不合法(需要 type=类别名):${trimmed}`);
+        return;
+      }
+      const key = trimmed.slice(0, separator).trim();
+      typeClassMap[key] = trimmed.slice(separator + 1).trim();
+    }
     try {
       await api.createAlgorithmService({
         name: values.name,
@@ -429,6 +437,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           score_path: values.score_path || "score",
           bbox_path: values.bbox_path || "bbox",
           bbox_format: values.bbox_format ?? "xyxy",
+          type_class_map: typeClassMap,
         },
         deploy_config: {
           base_image: String(values.base_image ?? "").trim(),
@@ -523,16 +532,15 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             </Form.Item>
             ) : (
               <ModelUploadPanel
-                datasets={uploadDatasets}
                 uploading={uploading}
                 uploadedModel={uploadedModel}
-                onUpload={async (file, name, version, options) => {
+                onUpload={async (file, name, version, taskType) => {
                   setUploading(true);
                   try {
-                    const created = await api.uploadModelForService(file, name, version, options);
+                    const created = await api.uploadModelForService(file, name, version, taskType);
                     setUploadedModel(created);
                     form.setFieldValue("model_id", created.id);
-                    onNotify(`模型「${created.name} ${created.version}」已上传注册(${created.format.toUpperCase()},类别 ${created.class_count} 个),已选为本服务的模型。`);
+                    onNotify(`模型「${created.name} ${created.version}」已上传注册(${created.format.toUpperCase()}),已选为本服务的模型。`);
                     return created;
                   } catch (reason) {
                     onError(reason instanceof Error ? reason.message : "模型上传失败");
@@ -656,6 +664,19 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 ) : null}
               </Form.Item>
             </Flex>
+            {/* 附录N 回调的 type 常为编码,比对前映射成测试数据集的类别名;同步模式类别直接取 label_path,无需映射 */}
+            <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
+              {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
+                <Form.Item
+                  name="type_class_map"
+                  label="类别映射(每行 type=类别名)"
+                  tooltip="附录N 结果的 type 字段常为编码(如 2001),测试比对前按此映射转为测试数据集的类别名;未映射的 type 用原文参与比对。"
+                  extra="类别权威来源是测试数据集的标注,这里只负责把服务报文里的 type 翻译成与标注一致的类别名。"
+                >
+                  <AntdInput.TextArea rows={3} placeholder={"2001=裂缝\n2002=锈蚀"} />
+                </Form.Item>
+              ) : null}
+            </Form.Item>
             <Form.Item label="服务返回样例(粘贴后点「解析对象树」,再点击树上的属性自动生成 JSONPath)">
               <AntdInput.TextArea rows={4} value={sampleResponse} onChange={(event) => setSampleResponse(event.target.value)} />
             </Form.Item>
@@ -938,18 +959,14 @@ function AlgorithmUpdateModal({ open, models, busy, onClose, onResult, onError, 
 }
 
 /** 本地上传模型:onnx/om + 名称/版本 + 关联数据集(定类别),上传后自动选中。 */
-function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
-  datasets: Dataset[];
+function ModelUploadPanel({ uploading, uploadedModel, onUpload }: {
   uploading: boolean;
-  uploadedModel: { id: string; name: string; version: string; format: string; class_count: number } | null;
-  onUpload: (file: File, name: string, version: string, options: { datasetId?: string; classes?: string; taskType?: string }) => Promise<{ id: string } | null>;
+  uploadedModel: { id: string; name: string; version: string; format: string } | null;
+  onUpload: (file: File, name: string, version: string, taskType?: string) => Promise<{ id: string } | null>;
 }) {
   const [file, setFile] = useState<File | null>(null);
   const [name, setName] = useState("");
   const [version, setVersion] = useState("v1");
-  const [classSource, setClassSource] = useState<"dataset" | "manual">("dataset");
-  const [datasetId, setDatasetId] = useState<string>();
-  const [manualClasses, setManualClasses] = useState("");
   const [taskType, setTaskType] = useState("detect");
   const [error, setError] = useState("");
 
@@ -958,28 +975,12 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
       setError("请选择 .onnx 或 .om 模型文件。");
       return;
     }
-    if (file.name.toLowerCase().endsWith(".onnx") === false && file.name.toLowerCase().endsWith(".om") === false) {
+    if (!file.name.toLowerCase().endsWith(".onnx") && !file.name.toLowerCase().endsWith(".om")) {
       setError("仅支持 .onnx 或 .om 文件。");
       return;
     }
-    if (classSource === "dataset" && !datasetId) {
-      setError("请选择关联数据集,或切换为手动输入类别。");
-      return;
-    }
-    if (classSource === "manual") {
-      const lines = manualClasses.split("\n").map((line) => line.trim()).filter(Boolean);
-      if (!lines.length) {
-        setError("请按行输入类别列表(顺序须与模型训练时一致)。");
-        return;
-      }
-    }
     setError("");
-    const result = await onUpload(
-      file,
-      name.trim() || file.name.replace(/\.(onnx|om)$/i, ""),
-      version.trim() || "v1",
-      classSource === "dataset" ? { datasetId } : { classes: manualClasses, taskType },
-    );
+    const result = await onUpload(file, name.trim() || file.name.replace(/\.(onnx|om)$/i, ""), version.trim() || "v1", taskType);
     if (result) {
       setFile(null);
       setName("");
@@ -992,7 +993,7 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
         type="success"
         showIcon
         title={`已上传并注册:${uploadedModel.name} ${uploadedModel.version}(${uploadedModel.format.toUpperCase()})`}
-        description={`类别 ${uploadedModel.class_count} 个;本服务将使用该模型部署。可继续上传替换。`}
+        description="本服务将使用该模型部署;测试比对的类别以测试数据集的标注为准。可继续上传替换。"
       />
     );
   }
@@ -1014,63 +1015,19 @@ function ModelUploadPanel({ datasets, uploading, uploadedModel, onUpload }: {
       >
         <p className="ant-upload-drag-icon"><UploadOutlined /></p>
         <p className="ant-upload-text">拖拽 .onnx / .om 模型文件到此处,或点击选择</p>
-        <p className="ant-upload-hint">上传后注册进平台模型库并自动选中</p>
+        <p className="ant-upload-hint">纯文件托管:类别无需在此维护,端到端比对以测试数据集标注为准</p>
       </Upload.Dragger>
-      <Flex gap={8} style={{ marginTop: 12 }}>
-        <Form.Item noStyle>
-          <AntdInput style={{ width: 220 }} placeholder="模型名称(默认文件名)" value={name} onChange={(event) => setName(event.target.value)} />
-        </Form.Item>
-        <Form.Item noStyle>
-          <AntdInput style={{ width: 110 }} placeholder="版本" value={version} onChange={(event) => setVersion(event.target.value)} />
-        </Form.Item>
-        <Form.Item noStyle style={{ flex: 1 }}>
-          <AntdSelect
-            style={{ width: "100%" }}
-            placeholder={classSource === "dataset" ? "关联数据集(带出有序类别)" : "已切换为手动类别,无需数据集"}
-            value={datasetId}
-            onChange={setDatasetId}
-            disabled={classSource !== "dataset"}
-            showSearch
-            optionFilterProp="label"
-            options={datasets.map((item) => ({ value: item.id, label: `${item.name}(${item.class_count} 类别)` }))}
-          />
-        </Form.Item>
-        <AntdButton type="primary" loading={uploading} disabled={!file || (classSource === "dataset" && !datasetId)} onClick={() => void submit()}>上传注册</AntdButton>
+      <Flex gap={8} style={{ marginTop: 12 }} align="center">
+        <AntdInput style={{ width: 240 }} placeholder="模型名称(默认文件名)" value={name} onChange={(event) => setName(event.target.value)} />
+        <AntdInput style={{ width: 110 }} placeholder="版本" value={version} onChange={(event) => setVersion(event.target.value)} />
+        <AntdSelect style={{ width: 150 }} value={taskType} onChange={setTaskType} options={[
+          { value: "detect", label: "目标检测" },
+          { value: "classify", label: "图像分类" },
+          { value: "segment", label: "语义分割" },
+          { value: "obb", label: "旋转框" },
+        ]} />
+        <AntdButton type="primary" loading={uploading} disabled={!file} onClick={() => void submit()}>上传注册</AntdButton>
       </Flex>
-      <Flex gap={8} align="center" style={{ marginTop: 4 }}>
-        <Typography.Text type="secondary" style={{ fontSize: 12 }}>类别来源:</Typography.Text>
-        <Segmented
-          size="small"
-          value={classSource}
-          onChange={(value) => setClassSource(value as "dataset" | "manual")}
-          options={[
-            { value: "dataset", label: "关联数据集" },
-            { value: "manual", label: "手动输入" },
-          ]}
-        />
-        {classSource === "manual" && (
-          <AntdSelect size="small" style={{ width: 140 }} value={taskType} onChange={setTaskType} options={[
-            { value: "detect", label: "目标检测" },
-            { value: "classify", label: "图像分类" },
-            { value: "segment", label: "语义分割" },
-            { value: "obb", label: "旋转框" },
-          ]} />
-        )}
-      </Flex>
-      {classSource === "manual" && (
-        <>
-          <AntdInput.TextArea
-            style={{ marginTop: 8 }}
-            rows={3}
-            placeholder={"每行一个类别,顺序即 class index(须与模型训练时一致),例如:\n裂缝\n锈蚀\n剥落"}
-            value={manualClasses}
-            onChange={(event) => setManualClasses(event.target.value)}
-          />
-          <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-            类别表仅用于部署组包(inferencer 的 index→名称映射),与训练数据集无强关联;顺序错了预测类别会错乱,请对照训练配置填写。
-          </Typography.Text>
-        </>
-      )}
     </div>
   );
 }

@@ -274,8 +274,6 @@ async def upload_model_file(
     file: UploadFile = File(...),
     name: str = Query(default="", max_length=255),
     version: str = Query(default="v1", max_length=64),
-    dataset_id: str = Query(default="", max_length=64),
-    classes: str = Query(default="", max_length=8000),
     task_type: str = Query(default="detect", pattern="^(detect|classify|segment|obb)$"),
     session: Session = Depends(get_session),
     storage: Storage = Depends(get_storage),
@@ -283,38 +281,19 @@ async def upload_model_file(
 ):
     """新增算法服务的本地上传模型:onnx/om 落入平台模型库并注册 ModelVersion。
 
-    类别来源二选一:dataset_id(取数据集类别库)或 classes(手动,逗号/换行分隔,
-    顺序即 class index,须与模型训练时一致)。类别表用于部署组包的 inferencer
-    模板,与训练数据集无强关联。
+    纯文件托管:不维护类别。端到端测试的比对口径是 服务返回 label vs
+    测试数据集的标注类别;类别权威来源在测试数据集侧。
     """
 
     from pathlib import Path
 
-    from sqlalchemy import func, select
-
-    from app.core.models import ClassLabel, Dataset, ModelVersion
+    from app.core.models import ModelVersion
 
     model_name = name.strip() or Path(file.filename or "model").stem
     model_version = version.strip() or "v1"
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".onnx", ".om"):
         raise ValidationError("model_upload_format", "仅支持上传 .onnx 或 .om 模型文件。")
-    manual_classes = [item.strip() for item in classes.replace("，", ",").replace(",", "\n").split("\n") if item.strip()]
-    manual_classes = list(dict.fromkeys(manual_classes))  # 去重保序
-    if not dataset_id and not manual_classes:
-        raise ValidationError("model_upload_classes_required", "请提供类别来源:关联数据集或手动输入类别列表(顺序须与训练一致)。")
-    resolved_task_type = task_type
-    class_names: list[str] = []
-    if dataset_id:
-        dataset = session.get(Dataset, dataset_id)
-        if dataset is None:
-            raise ValidationError("model_upload_dataset_invalid", "所选数据集不存在。")
-        class_names = [item.name for item in session.scalars(select(ClassLabel).where(ClassLabel.dataset_id == dataset_id).order_by(ClassLabel.class_index))]
-        if not class_names:
-            raise ValidationError("algorithm_deploy_classes_missing", "所选数据集没有类别,无法注册模型。")
-        resolved_task_type = dataset.task_type
-    else:
-        class_names = manual_classes
     content = await file.read(settings.max_upload_bytes + 1)
     if len(content) > settings.max_upload_bytes:
         raise ValidationError("upload_too_large", f"模型文件超过 {settings.max_upload_bytes // (1024 * 1024)} MB 上限。")
@@ -328,13 +307,13 @@ async def upload_model_file(
         source="exported",
         artifact_type=model_format,
         format=model_format,
-        task_type=resolved_task_type,
+        task_type=task_type,
         engine_type="onnxruntime" if model_format == "onnx" else "acllite",
         model_path="",
         status="active",
-        metrics_json={"classes": class_names} if not dataset_id else {},
+        metrics_json={},
         notes="新增算法服务时本地上传",
-        dataset_id=dataset_id or None,
+        dataset_id=None,
     )
     session.add(model)
     session.flush()
@@ -347,10 +326,7 @@ async def upload_model_file(
         "name": model.name,
         "version": model.version,
         "format": model.format,
-        "dataset_id": model.dataset_id,
         "task_type": model.task_type,
-        "class_count": len(class_names),
-        "classes": class_names,
     }
 
 

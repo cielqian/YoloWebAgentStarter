@@ -476,14 +476,12 @@ export const api = {
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
   listDeployNodeImages: (nodeId: string) =>
     request<{ images: Array<{ name: string; id: string; size: string }> }>(`/api/algorithm-test/deploy/nodes/${nodeId}/images`),
-  uploadModelForService: async (file: File, name: string, version: string, options: { datasetId?: string; classes?: string; taskType?: string }) => {
+  uploadModelForService: async (file: File, name: string, version: string, taskType?: string) => {
     const form = new FormData();
     form.append("file", file);
     const params = new URLSearchParams({ name, version });
-    if (options.datasetId) params.set("dataset_id", options.datasetId);
-    if (options.classes) params.set("classes", options.classes);
-    if (options.taskType) params.set("task_type", options.taskType);
-    return uploadForm<{ id: string; name: string; version: string; format: string; class_count: number; classes: string[] }>(
+    if (taskType) params.set("task_type", taskType);
+    return uploadForm<{ id: string; name: string; version: string; format: string }>(
       `/api/algorithm-test/models/upload?${params.toString()}`, form,
     );
   },
@@ -504,7 +502,7 @@ export const api = {
     request<{ items: TestRecordImage[]; total: number; offset: number }>(`/api/algorithm-test/records/${recordId}/images?offset=${offset}&limit=${limit}`),
   getReviewImageDetail: (recordId: string, imageResultId: string) =>
     request<ReviewImageDetail>(`/api/algorithm-test/records/${recordId}/images/${imageResultId}/detail`),
-  submitReviewMarks: (recordId: string, marks: Array<{ image_result_id: string; target: "prediction" | "match"; target_index: number; mark: string; note?: string }>) =>
+  submitReviewMarks: (recordId: string, marks: Array<{ image_result_id: string; target: "prediction" | "match"; target_index: number; mark: string; note?: string | null }>) =>
     request<{ accepted: number }>(`/api/algorithm-test/records/${recordId}/reviews`, json({ marks })),
   finishReview: (recordId: string) =>
     request<{ id: string; metrics_reviewed: unknown }>(`/api/algorithm-test/records/${recordId}/finish-review`, json({})),

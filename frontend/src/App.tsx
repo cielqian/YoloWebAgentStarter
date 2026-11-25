@@ -1341,10 +1341,12 @@ interface AnnotationDatasetRef {
   name: string;
   task_type: TaskType;
   pose_config?: Dataset["pose_config"];
-  active_version_label?: string;
-  active_version_number?: number;
-  latest_version_label?: string;
-  latest_version_number?: number;
+  active_version_label?: string | null;
+  active_version_number?: number | null;
+  latest_version_label?: string | null;
+  latest_version_number?: number | null;
+  image_count?: number;
+  class_count?: number;
 }
 
 export function AnnotationView(props: { dataset: AnnotationDatasetRef; image: ImageItem; imageListVersion?: number; onImageSelect?: (image: ImageItem) => void; classes: ClassLabel[]; annotations: Annotation[]; activeClassId: string; onClassChange: (id: string) => void; onBack: () => void; onPrevious?: () => void; onNext?: (drafts?: AnnotationDraft[]) => void; hasPrevious?: boolean; hasNext?: boolean; onSave: (drafts: AnnotationDraft[]) => void; onDirtyChange?: (dirty: boolean) => void; samBusy?: boolean; onCreateClass?: (name: string, color: string) => Promise<ClassLabel | undefined>; onImportClasses?: (templateIds: string[]) => Promise<ClassLabel[] | undefined>; onUpdateClass?: (classId: string, payload: { sam3_prompt?: string; name?: string; color?: string }) => Promise<ClassLabel | undefined>; onDeleteClass?: (classId: string) => Promise<boolean | undefined>; onSam?: (box: BBox) => Promise<SamPrediction>; onSamPoints?: (points: [number, number][]) => Promise<SamPrediction>; busy: boolean; readOnly?: boolean; samCapabilities?: SamCapabilities; focusMode?: boolean; onToggleFocusMode?: () => void; onDeleteImages?: (imageIds: string[]) => Promise<boolean>; /** test = 算法测试模块的预期结果标注模式。 */ mode?: "dataset" | "test" }) {

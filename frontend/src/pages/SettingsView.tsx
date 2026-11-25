@@ -1022,7 +1022,7 @@ function NodesPanel({ kind, text }: { kind: "training" | "om" | "deploy"; text: 
           id: node.id, name: node.name, url: node.url, enabled: node.enabled ?? true,
           status: node.status === "online" ? "online" : "offline",
           agent_version: null, device_count: 0,
-          error: node.status === "online" ? (node.services_supported ? "支持算法服务部署" : "agent 版本过旧") : node.error,
+          error: node.status === "online" ? (node.services_supported ? "支持算法服务部署" : "agent 版本过旧") : node.error ?? null,
         }])));
       }
     } catch (reason) {
