@@ -150,11 +150,39 @@ def test_build_workspace_om_entry(tmp_path: Path) -> None:
     assert entry["path"] == "model.om"
 
 
-def test_build_workspace_requires_source(tmp_path: Path) -> None:
-    from app.algorithm_deploy.templates import build_workspace
+def test_build_workspace_autoseeds_missing_source(tmp_path: Path) -> None:
+    """源码目录缺 common_service_onnx 时,从仓库内置基线自动播种再组包(不报错)。"""
+    from app.algorithm_deploy.templates import build_workspace, ensure_service_source, resolve_service_source
 
+    # 内置基线本身可用:主入口与注册表存在
+    bundled = resolve_service_source(None)
+    assert (bundled / "common_service_onnx" / "main.py").is_file()
+    assert (bundled / "common_service_onnx" / "inferencer_mapping.json").is_file()
+
+    # 未配置源码目录(None):直接用内置基线
+    assert ensure_service_source(None) == bundled / "common_service_onnx"
+
+    # 配置了目录但缺 common_service_onnx:自动播种后可正常组包
+    empty_root = tmp_path / "configured"
+    empty_root.mkdir()
+    source = ensure_service_source(empty_root)
+    assert (source / "main.py").is_file()
+    assert (source / "core" / "abstract_inference.py").is_file()
+
+    model_src = tmp_path / "m.onnx"
+    model_src.write_bytes(b"onnx-bytes")
+    workspace = build_workspace(tmp_path / "deploy", empty_root, "tag", model_src, "onnx", ["a"], 0.25, 0.5, 1, 640)
+    assert (workspace / "models" / "tag" / "pipeline.json").is_file()
+    assert (workspace / "main.py").is_file()
+
+
+def test_build_workspace_broken_install_still_errors(tmp_path: Path, monkeypatch) -> None:
+    """内置基线缺失(安装损坏)时保留明确报错。"""
+    import app.algorithm_deploy.templates as templates
+    from app.algorithm_deploy.templates import build_workspace
     from app.core.errors import ValidationError
 
+    monkeypatch.setattr(templates, "_BUNDLED_SERVICE_DIR", tmp_path / "missing")
     with pytest.raises(ValidationError) as excinfo:
         build_workspace(tmp_path / "deploy", tmp_path / "empty", "tag", tmp_path / "m.onnx", "onnx", ["a"], 0.25, 0.5, 1, 640)
     assert excinfo.value.error_code == "algorithm_serving_code_missing"

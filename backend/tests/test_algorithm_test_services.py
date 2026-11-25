@@ -146,6 +146,36 @@ def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, 
     assert client.delete(f"/api/algorithm-test/services/{service_id}").status_code == 204
 
 
+def test_create_service_without_source_dir_uses_bundled_baseline(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """未配置 YWA_ALGO_DEPLOY_SOURCE_DIR 时用仓库内置基线组包,部署照常完成。"""
+
+    client.app.state.settings = replace(client.app.state.settings, algorithm_deploy_source_dir=None)
+    uploaded: dict[str, bytes] = {}
+
+    def fake_upload(node, service_id, archive) -> dict:  # noqa: ANN001, ANN202
+        uploaded["bytes"] = archive.read_bytes()
+        # 上传完成才放行 running,避免懒同步抢在部署线程前把状态翻转
+        fake_agent["state"]["status"] = "running"
+        return {"status": "ready"}
+
+    monkeypatch.setattr(remote_client, "upload_workspace", fake_upload)
+    node_id = _add_node(client, monkeypatch)
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "bundled-baseline-svc",
+        "model_id": "mdl1",
+        "node_id": node_id,
+        "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
+        "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
+        "deploy_config": {"base_image": "pytorch:2.3.1", "container_port": 8000, "start_cmd": "uvicorn app:app --port 8000", "health_timeout_s": 5},
+    })
+    assert response.status_code == 201, response.text
+    payload = _wait_status(client, response.json()["id"], {"running", "failed"})
+    assert payload["status"] == "running", payload
+    import io
+    import zipfile as zf
+    assert "common_service_onnx/main.py" in zf.ZipFile(io.BytesIO(uploaded["bytes"])).namelist()
+
+
 def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
     _configure_settings(client, tmp_path, monkeypatch)
     node_id = _add_node(client, monkeypatch)

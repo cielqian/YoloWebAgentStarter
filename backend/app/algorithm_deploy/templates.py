@@ -21,6 +21,33 @@ from app.core.errors import ValidationError
 
 _TAG_SAFE = re.compile("[^a-z0-9_]+")
 _SOURCE_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc", "*.log", "logs", "测试数据", "models", "data_file")
+_SEED_IGNORE = shutil.ignore_patterns("__pycache__", "*.pyc")
+
+# 仓库内置的 common_service_onnx 基线(从真实算法服务工程提炼的代码骨架)。
+# 未配置 YWA_ALGO_DEPLOY_SOURCE_DIR 时直接使用;配置了但目录缺失时自动播种过去。
+_BUNDLED_SOURCE_DIR = Path(__file__).resolve().parent / "service_source"
+_BUNDLED_SERVICE_DIR = _BUNDLED_SOURCE_DIR / "common_service_onnx"
+
+
+def resolve_service_source(source_code_dir: Path | None) -> Path:
+    """算法服务源码目录:未配置(YWA_ALGO_DEPLOY_SOURCE_DIR 为空)时回落仓库内置基线。"""
+
+    return Path(source_code_dir) if source_code_dir else _BUNDLED_SOURCE_DIR
+
+
+def ensure_service_source(source_code_dir: Path | None) -> Path:
+    """确保源码目录包含 common_service_onnx/;缺失时从内置基线自动创建(只建缺,不覆盖)。"""
+
+    source = resolve_service_source(source_code_dir) / "common_service_onnx"
+    if source.is_dir():
+        return source
+    if not _BUNDLED_SERVICE_DIR.is_dir():
+        raise ValidationError(
+            "algorithm_serving_code_missing",
+            f"算法服务代码目录不存在: {source.parent}(需要包含 common_service_onnx/)",
+        )
+    shutil.copytree(_BUNDLED_SERVICE_DIR, source, ignore=_SEED_IGNORE)
+    return source
 
 
 def sanitize_tag(stem: str) -> str:
@@ -34,7 +61,7 @@ def class_name_for(tag: str) -> str:
 
 def build_workspace(
     deploy_dir: Path,
-    source_code_dir: Path,
+    source_code_dir: Path | None,
     tag: str,
     model_src: Path,
     model_format: str,
@@ -47,13 +74,13 @@ def build_workspace(
 ) -> Path:
     """组装部署工作区,返回 common_service_onnx 目录;同 tag 重复部署会整体重建。
 
+    source_code_dir: 算法服务源码目录(None = 仓库内置基线);common_service_onnx
+    缺失时会从内置基线自动播种。
     model_rel_dir: 模型在 common_service_onnx 内的相对目录(容器视角即
     /workspace/<model_rel_dir>);空 = 工程默认规则 models/<tag>。
     """
 
-    source = source_code_dir / "common_service_onnx"
-    if not source.is_dir():
-        raise ValidationError("algorithm_serving_code_missing", f"算法服务代码目录不存在: {source_code_dir}(需要包含 common_service_onnx/)")
+    source = ensure_service_source(source_code_dir)
 
     workspace = deploy_dir / "common_service_onnx"
     if workspace.exists():

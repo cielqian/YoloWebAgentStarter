@@ -20,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.algorithm_deploy import remote_client
-from app.algorithm_deploy.templates import build_workspace, remove_workspace, sanitize_tag
+from app.algorithm_deploy.templates import build_workspace, ensure_service_source, remove_workspace, sanitize_tag
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.ids import new_id
@@ -216,11 +216,8 @@ def create_service(
             raise NotFoundError("model_not_found", "Model was not found.")
         if model.format not in ("onnx", "om"):
             raise ValidationError("model_format_unsupported", "部署要求 ONNX 或 OM 格式;请先导出/转换。")
-        if not settings.algorithm_deploy_source_dir or not (Path(settings.algorithm_deploy_source_dir) / "common_service_onnx").is_dir():
-            raise ValidationError(
-                "algorithm_serving_code_missing",
-                "未配置算法服务源码目录(YWA_ALGO_DEPLOY_SOURCE_DIR,需包含 common_service_onnx/)。",
-            )
+        # 源码目录缺失时从仓库内置基线自动播种(未配置 YWA_ALGO_DEPLOY_SOURCE_DIR 则直接用内置基线)
+        ensure_service_source(settings.algorithm_deploy_source_dir)
         node = find_node(settings, node_id)
         check_node_services(node)
         resolved_port = _allocate_port(session, settings, node, port)
@@ -276,7 +273,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             config = service.deploy_config
             build_workspace(
                 _service_workspace(storage, service_id),
-                Path(settings.algorithm_deploy_source_dir or ""),
+                settings.algorithm_deploy_source_dir,
                 tag,
                 Path(model.model_path),
                 model.format,
