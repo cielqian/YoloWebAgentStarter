@@ -507,6 +507,85 @@ export interface TestAnnotation {
   updated_at: string;
 }
 
+// ---------------------------------------------------------------------------
+// 算法服务
+// ---------------------------------------------------------------------------
+
+export interface ServiceRequestConfig {
+  method: "POST" | "PUT";
+  url_template: string;
+  headers: Record<string, string>;
+  body_template: Record<string, unknown> | null;
+}
+
+export interface ServiceParseConfig {
+  root_path: string;
+  label_path: string;
+  score_path: string;
+  bbox_path: string;
+  bbox_format: "xyxy" | "xywh_topleft" | "xywh_center";
+  polygon_path?: string | null;
+}
+
+export interface ServiceDeployConfig {
+  base_image: string;
+  container_name: string;
+  container_port: number | null;
+  host_port: number | null;
+  start_cmd: string;
+  health_timeout_s: number;
+  restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
+  gpu_device: string | null;
+  response_mode: "sync" | "callback";
+  task_type_map: Record<string, string>;
+}
+
+export interface AlgorithmService {
+  id: string;
+  name: string;
+  model_id: string;
+  node_id: string;
+  host: string | null;
+  port: number | null;
+  status: "creating" | "starting" | "running" | "stopped" | "failed" | "deleting";
+  request_config: ServiceRequestConfig;
+  parse_config: ServiceParseConfig;
+  deploy_config: ServiceDeployConfig;
+  last_health_at: string | null;
+  last_health_error: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ServicePrecheckResult {
+  ok: boolean;
+  issues: Array<{ code: string; message: string }>;
+  port?: number;
+  model?: { id: string; name: string; version: string; format: string };
+}
+
+export interface DeployNode {
+  id: string;
+  name: string;
+  url: string;
+  status: "online" | "offline";
+  services_supported: boolean;
+  error?: string;
+}
+
+export interface ServiceValidateResult {
+  request_url: string;
+  request_body: Record<string, unknown>;
+  http_status: number;
+  latency_ms: number;
+  detections: Array<{ label: string; score: number; bbox: number[] | null; polygon: [number, number][] | null }>;
+  skipped_placeholders: string[];
+  matched: number;
+  missed: number;
+  false_alarms: number;
+  image_accuracy: number;
+}
+
 export type TrainingStatus = "pending" | "dispatching" | "running" | "completed" | "failed" | "stopped";
 
 export interface TrainingTask {

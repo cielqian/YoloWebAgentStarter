@@ -58,6 +58,13 @@ import type {
   TestImagePage,
   TestImageNeighbors,
   TestAnnotation,
+  AlgorithmService,
+  ServiceRequestConfig,
+  ServiceParseConfig,
+  ServiceDeployConfig,
+  ServicePrecheckResult,
+  ServiceValidateResult,
+  DeployNode,
 } from "../types";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -441,6 +448,25 @@ export const api = {
     }),
   testImageThumbnailUrl: (imageId: string) => apiUrl(`/api/algorithm-test/images/${imageId}/thumbnail`),
   testImageUrl: (imageId: string) => apiUrl(`/api/algorithm-test/images/${imageId}/file`),
+  listAlgorithmServices: () => request<AlgorithmService[]>("/api/algorithm-test/services"),
+  getAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}`),
+  createAlgorithmService: (payload: {
+    name: string;
+    model_id: string;
+    node_id: string;
+    request_config: ServiceRequestConfig;
+    parse_config: ServiceParseConfig;
+    deploy_config: ServiceDeployConfig;
+  }) => request<AlgorithmService>("/api/algorithm-test/services", json(payload)),
+  precheckAlgorithmService: (payload: { model_id: string; node_id: string; base_image: string; port?: number | null }) =>
+    request<ServicePrecheckResult>("/api/algorithm-test/services/precheck", json(payload)),
+  startAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/start`, json({})),
+  stopAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/stop`, json({})),
+  algorithmServiceLogs: (serviceId: string, tail = 400) => request<{ service_id: string; logs: string }>(`/api/algorithm-test/services/${serviceId}/logs?tail=${tail}`),
+  deleteAlgorithmService: (serviceId: string) => request<void>(`/api/algorithm-test/services/${serviceId}`, { method: "DELETE" }),
+  validateAlgorithmService: (serviceId: string, payload: { test_dataset_id: string; image_id: string; confidence?: number; iou?: number }) =>
+    request<ServiceValidateResult>(`/api/algorithm-test/services/${serviceId}/validate`, json(payload)),
+  listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
   listWeights: () => request<{ items: BaseWeight[] }>("/api/weights"),
   uploadWeight: async (file: File, onProgress?: (progress: UploadProgress) => void) => {
     const form = new FormData();

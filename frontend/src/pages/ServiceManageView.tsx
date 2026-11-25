@@ -1,0 +1,596 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Alert,
+  Button as AntdButton,
+  Drawer,
+  Flex,
+  Form,
+  Input as AntdInput,
+  InputNumber,
+  Modal,
+  Popconfirm,
+  Select as AntdSelect,
+  Space,
+  Spin,
+  Steps,
+  Table,
+  Tag as AntdTag,
+  Typography,
+  type TableProps,
+} from "antd";
+import { ReloadOutlined } from "@ant-design/icons";
+import { api } from "../api/client";
+import { Toast } from "../components/Toast";
+import type { AlgorithmService, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
+
+const PLACEHOLDER_HELP: Array<[string, string]> = [
+  ["{{host}}", "所选 Agent 节点地址"],
+  ["{{image_url}}", "当前测试图片的 FTP 相对路径"],
+  ["{{object_id}}", "测试图片的巡视点位 ID(可空)"],
+  ["{{type}}", "任务类型映射(Step2 配置)"],
+  ["{{request_id}}", "每次调用自动生成的 UUID"],
+];
+
+const STATUS_TAGS: Record<string, { color: string; label: string }> = {
+  creating: { color: "processing", label: "创建中" },
+  starting: { color: "processing", label: "启动中" },
+  running: { color: "green", label: "运行中" },
+  stopped: { color: "default", label: "已停止" },
+  failed: { color: "red", label: "失败" },
+  deleting: { color: "warning", label: "删除中" },
+};
+
+interface WizardValues {
+  name: string;
+  model_id: string;
+  url_template: string;
+  body_template: string;
+  root_path: string;
+  label_path: string;
+  score_path: string;
+  bbox_path: string;
+  bbox_format: "xyxy" | "xywh_topleft" | "xywh_center";
+  node_id: string;
+  base_image: string;
+  host_port: number | null;
+  container_port: number | null;
+  start_cmd: string;
+  health_timeout_s: number;
+  restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
+  gpu_device: string;
+}
+
+/** 算法服务管理:列表 + 两步新增向导(调用与解析 → 节点配置)+ 日志与试跑校验。 */
+export function ServiceManageView() {
+  const [services, setServices] = useState<AlgorithmService[]>([]);
+  const [models, setModels] = useState<ModelVersion[]>([]);
+  const [nodes, setNodes] = useState<DeployNode[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [logTarget, setLogTarget] = useState<{ service: AlgorithmService; logs: string } | null>(null);
+  const [validateTarget, setValidateTarget] = useState<AlgorithmService>();
+  const [testDatasets, setTestDatasets] = useState<TestDataset[]>([]);
+
+  const run = useCallback(async (action: () => Promise<void>) => {
+    setBusy(true);
+    setError("");
+    try { await action(); } catch (reason) { setError(reason instanceof Error ? reason.message : "操作失败，请稍后重试。"); } finally { setBusy(false); }
+  }, []);
+
+  const refresh = useCallback(async () => {
+    await run(async () => {
+      const [serviceItems, modelPage] = await Promise.all([api.listAlgorithmServices(), api.listModels()]);
+      setServices(serviceItems);
+      setModels(modelPage.items.filter((item) => item.format === "onnx" || item.format === "om"));
+    });
+  }, [run]);
+
+  const refreshNodes = useCallback(async () => {
+    await run(async () => setNodes(await api.listDeployNodes()));
+  }, [run]);
+
+  useEffect(() => { void refresh(); void refreshNodes(); }, [refresh, refreshNodes]);
+  // creating/starting 状态轮询
+  const hasPending = services.some((item) => item.status === "creating" || item.status === "starting");
+  useEffect(() => {
+    if (!hasPending) return;
+    const timer = window.setInterval(() => {
+      api.listAlgorithmServices().then(setServices).catch(() => undefined);
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [hasPending]);
+
+  const openLogs = async (service: AlgorithmService) => {
+    await run(async () => {
+      const result = await api.algorithmServiceLogs(service.id);
+      setLogTarget({ service, logs: result.logs });
+    });
+  };
+
+  const toggleService = async (service: AlgorithmService) => {
+    await run(async () => {
+      if (service.status === "running") await api.stopAlgorithmService(service.id);
+      else await api.startAlgorithmService(service.id);
+      await refresh();
+      setNotice(service.status === "running" ? `「${service.name}」已停止` : `「${service.name}」启动指令已下发`);
+    });
+  };
+
+  const removeService = async (service: AlgorithmService) => {
+    await run(async () => {
+      await api.deleteAlgorithmService(service.id);
+      await refresh();
+      setNotice(`「${service.name}」已删除`);
+    });
+  };
+
+  const openValidate = async (service: AlgorithmService) => {
+    setValidateTarget(service);
+    const items = await api.listTestDatasets().catch(() => []);
+    setTestDatasets(items);
+  };
+
+  const columns: TableProps<AlgorithmService>["columns"] = [
+    {
+      title: "服务名称",
+      key: "name",
+      render: (_, item) => (
+        <div>
+          <Typography.Text strong>{item.name}</Typography.Text>
+          <div>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {models.find((model) => model.id === item.model_id)?.name ?? item.model_id}
+            </Typography.Text>
+          </div>
+        </div>
+      ),
+    },
+    { title: "Agent 节点", key: "node", width: 130, render: (_, item) => nodes.find((node) => node.id === item.node_id)?.name ?? item.node_id },
+    {
+      title: "接口地址",
+      key: "endpoint",
+      width: 240,
+      render: (_, item) => (
+        <Typography.Text copyable style={{ fontSize: 12 }}>
+          {item.host ? `http://${item.host}:${item.port}` : item.request_config?.url_template}
+        </Typography.Text>
+      ),
+    },
+    {
+      title: "状态",
+      key: "status",
+      width: 110,
+      render: (_, item) => {
+        const tag = STATUS_TAGS[item.status] ?? { color: "default", label: item.status };
+        return (
+          <Space size={4}>
+            <AntdTag color={tag.color}>{tag.label}</AntdTag>
+            {item.status === "failed" && item.last_health_error && (
+              <Typography.Text type="danger" style={{ fontSize: 11 }} ellipsis={{ tooltip: item.last_health_error }}>
+                详情
+              </Typography.Text>
+            )}
+          </Space>
+        );
+      },
+    },
+    {
+      title: "操作",
+      key: "actions",
+      width: 300,
+      render: (_, item) => (
+        <Space size={4}>
+          <AntdButton type="link" size="small" disabled={busy || (item.status !== "running" && item.status !== "stopped" && item.status !== "failed")} onClick={() => void toggleService(item)}>
+            {item.status === "running" ? "停止" : "启动"}
+          </AntdButton>
+          <AntdButton type="link" size="small" disabled={busy || item.status !== "running"} onClick={() => void openValidate(item)}>试跑校验</AntdButton>
+          <AntdButton type="link" size="small" disabled={busy} onClick={() => void openLogs(item)}>日志</AntdButton>
+          <Popconfirm title={`删除服务「${item.name}」？`} description="容器与部署目录会被清理,历史测试记录不受影响。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void removeService(item)}>
+            <AntdButton type="link" size="small" danger disabled={busy}>删除</AntdButton>
+          </Popconfirm>
+        </Space>
+      ),
+    },
+  ];
+
+  return (
+    <main className="panel workspace-panel" style={{ padding: 20 }}>
+      <Toast kind="error" message={error} onClose={() => setError("")} />
+      <Toast kind="success" message={notice} onClose={() => setNotice("")} />
+      <header style={{ marginBottom: 16 }}>
+        <Typography.Title level={4} style={{ margin: 0 }}>算法测试 · 算法服务</Typography.Title>
+        <Typography.Text type="secondary">把模型部署为远程 Agent 节点上的容器化 HTTP 服务,配置调用协议后供测试任务调用。</Typography.Text>
+      </header>
+      <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between" }}>
+        <Space>
+          <Typography.Text type="secondary">共 {services.length} 个服务 · {nodes.filter((node) => node.status === "online" && node.services_supported).length} 个节点可用</Typography.Text>
+          <AntdButton size="small" icon={<ReloadOutlined />} disabled={busy} onClick={() => void refreshNodes()}>刷新节点</AntdButton>
+        </Space>
+        <AntdButton type="primary" disabled={busy} onClick={() => { setWizardOpen(true); void refreshNodes(); }}>新增服务</AntdButton>
+      </div>
+      {nodes.some((node) => node.status === "offline") && (
+        <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={`有 ${nodes.filter((node) => node.status === "offline").length} 个节点离线或版本过旧(需 compute-agent v0.5.0+,支持 /services)。`} />
+      )}
+      <Table<AlgorithmService>
+        rowKey="id"
+        columns={columns}
+        dataSource={services}
+        loading={busy && !services.length}
+        pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+        locale={{ emptyText: "还没有算法服务,点击「新增服务」从模型部署" }}
+      />
+
+      <CreateServiceWizard
+        open={wizardOpen}
+        models={models}
+        nodes={nodes}
+        busy={busy}
+        onClose={() => setWizardOpen(false)}
+        onCreated={async () => { setWizardOpen(false); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
+        onNotify={setNotice}
+        onError={setError}
+      />
+
+      <Drawer
+        title={`容器日志 · ${logTarget?.service.name ?? ""}`}
+        open={Boolean(logTarget)}
+        onClose={() => setLogTarget(null)}
+        width={640}
+      >
+        <pre style={{ fontSize: 12, whiteSpace: "pre-wrap", maxHeight: "70vh", overflow: "auto" }}>{logTarget?.logs || "(空)"}</pre>
+      </Drawer>
+
+      {validateTarget && (
+        <ValidateModal
+          service={validateTarget}
+          testDatasets={testDatasets}
+          onClose={() => setValidateTarget(undefined)}
+        />
+      )}
+    </main>
+  );
+}
+
+function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, onNotify, onError }: {
+  open: boolean;
+  models: ModelVersion[];
+  nodes: DeployNode[];
+  busy: boolean;
+  onClose: () => void;
+  onCreated: () => Promise<void>;
+  onNotify: (message: string) => void;
+  onError: (message: string) => void;
+}) {
+  const [step, setStep] = useState(0);
+  const [form] = Form.useForm<WizardValues>();
+  const [precheck, setPrecheck] = useState<ServicePrecheckResult | null>(null);
+  const [precheckBusy, setPrecheckBusy] = useState(false);
+  const [sampleResponse, setSampleResponse] = useState('{"detections": [{"label": "crack", "score": 0.92, "bbox": [96, 110, 220, 150]}]}');
+  const [parsedPreview, setParsedPreview] = useState<string>("");
+
+  useEffect(() => {
+    if (!open) {
+      setStep(0);
+      setPrecheck(null);
+      setParsedPreview("");
+      form.resetFields();
+    }
+  }, [open, form]);
+
+  const runPrecheck = async () => {
+    const values = await form.validateFields(["model_id", "node_id", "base_image"]);
+    setPrecheckBusy(true);
+    try {
+      const result = await api.precheckAlgorithmService({
+        model_id: values.model_id,
+        node_id: values.node_id,
+        base_image: values.base_image,
+        port: form.getFieldValue("host_port") ?? null,
+      });
+      setPrecheck(result);
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : "预检失败");
+    } finally {
+      setPrecheckBusy(false);
+    }
+  };
+
+  /** 用样例 JSON 本地模拟解析预览(不上传,格式对齐后端 parse_detections)。 */
+  const previewParsing = () => {
+    try {
+      const sample = JSON.parse(sampleResponse);
+      const values = form.getFieldsValue();
+      const rows = resolvePath(sample, values.root_path || "$");
+      const detections = rows.map((row: unknown) => {
+        if (typeof row !== "object" || row === null) return null;
+        const record = row as Record<string, unknown>;
+        return {
+          label: String(resolvePath(record, values.label_path || "label")[0] ?? ""),
+          score: resolvePath(record, values.score_path || "score")[0],
+          bbox: resolvePath(record, values.bbox_path || "bbox")[0],
+        };
+      }).filter(Boolean);
+      setParsedPreview(JSON.stringify(detections, null, 2));
+      onNotify(`解析预览:提取到 ${detections.length} 个目标`);
+    } catch {
+      onError("样例 JSON 或路径不合法,请检查。");
+    }
+  };
+
+  const submit = async () => {
+    const values = await form.validateFields();
+    let bodyTemplate: Record<string, unknown> | null = null;
+    if (values.body_template?.trim()) {
+      try {
+        bodyTemplate = JSON.parse(values.body_template);
+      } catch {
+        onError("请求体模板不是合法 JSON。");
+        return;
+      }
+    }
+    try {
+      await api.createAlgorithmService({
+        name: values.name,
+        model_id: values.model_id,
+        node_id: values.node_id,
+        request_config: { method: "POST", url_template: values.url_template, headers: { "Content-Type": "application/json" }, body_template: bodyTemplate },
+        parse_config: {
+          root_path: values.root_path || "$.detections[*]",
+          label_path: values.label_path || "label",
+          score_path: values.score_path || "score",
+          bbox_path: values.bbox_path || "bbox",
+          bbox_format: values.bbox_format ?? "xyxy",
+        },
+        deploy_config: {
+          base_image: values.base_image,
+          container_name: "",
+          container_port: values.container_port ?? null,
+          host_port: values.host_port ?? null,
+          start_cmd: values.start_cmd,
+          health_timeout_s: values.health_timeout_s ?? 120,
+          restart_policy: values.restart_policy ?? "no",
+          gpu_device: values.gpu_device?.trim() || null,
+          response_mode: "sync",
+          task_type_map: {},
+        },
+      });
+      await onCreated();
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : "创建失败");
+    }
+  };
+
+  const onlineNodes = nodes.filter((node) => node.status === "online" && node.services_supported);
+
+  return (
+    <Modal
+      title="新增算法服务"
+      open={open}
+      onCancel={onClose}
+      width={760}
+      footer={null}
+      destroyOnHidden
+    >
+      <Steps
+        size="small"
+        current={step}
+        items={[{ title: "调用与解析" }, { title: "节点配置" }]}
+        style={{ marginBottom: 20 }}
+      />
+      <Form form={form} layout="vertical" initialValues={{
+        url_template: "http://{{host}}:PORT/picAnalyse",
+        root_path: "$.detections[*]",
+        label_path: "label",
+        score_path: "score",
+        bbox_path: "bbox",
+        bbox_format: "xyxy",
+        health_timeout_s: 120,
+        restart_policy: "no",
+        container_port: 8000,
+      }}>
+        {step === 0 ? (
+          <>
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} title={<>占位符:{PLACEHOLDER_HELP.map(([token, desc]) => <AntdTag key={token} style={{ marginInlineEnd: 4 }}>{token} {desc}</AntdTag>)}</>} />
+            <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
+              <AntdInput placeholder="例如:crack-detect-v3" />
+            </Form.Item>
+            <Form.Item name="model_id" label="算法模型(仅 ONNX / OM 可部署)" rules={[{ required: true, message: "请选择模型" }]}>
+              <AntdSelect
+                placeholder={models.length ? "选择模型" : "没有可部署的模型(PT 请先导出 ONNX)"}
+                disabled={!models.length}
+                options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
+              />
+            </Form.Item>
+            <Form.Item name="url_template" label="接口地址模板" rules={[{ required: true, message: "请输入 URL 模板" }]}>
+              <AntdInput placeholder="http://{{host}}:20011/picAnalyse" />
+            </Form.Item>
+            <Form.Item name="body_template" label="请求体模板(JSON,占位符逐张替换;未匹配字段会被跳过)">
+              <AntdInput.TextArea rows={6} placeholder={'{\n  "requestId": "{{request_id}}",\n  "objectList": [{ "imageUrlList": ["{{image_url}}"] }]\n}'} />
+            </Form.Item>
+            <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>返回结果解析(JSONPath 绑定)</Typography.Text>
+            <Flex gap={8}>
+              <Form.Item name="root_path" style={{ flex: 1 }}><AntdInput addonBefore="根" /></Form.Item>
+              <Form.Item name="label_path" style={{ width: 140 }}><AntdInput addonBefore="类别" /></Form.Item>
+              <Form.Item name="score_path" style={{ width: 140 }}><AntdInput addonBefore="分数" /></Form.Item>
+            </Flex>
+            <Flex gap={8}>
+              <Form.Item name="bbox_path" style={{ flex: 1 }}><AntdInput addonBefore="框" /></Form.Item>
+              <Form.Item name="bbox_format" style={{ width: 180 }}>
+                <AntdSelect options={[
+                  { value: "xyxy", label: "xyxy(左上+右下)" },
+                  { value: "xywh_topleft", label: "xywh(左上+宽高)" },
+                  { value: "xywh_center", label: "xywh(中心+宽高)" },
+                ]} />
+              </Form.Item>
+            </Flex>
+            <Form.Item label="服务返回样例(粘贴后点「解析预览」验证绑定)">
+              <AntdInput.TextArea rows={4} value={sampleResponse} onChange={(event) => setSampleResponse(event.target.value)} />
+            </Form.Item>
+            {parsedPreview && <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 140, overflow: "auto" }}>{parsedPreview}</pre>}
+            <Space style={{ marginTop: 12 }}>
+              <AntdButton onClick={previewParsing}>解析预览</AntdButton>
+              <AntdButton type="primary" onClick={() => setStep(1)}>下一步:节点配置</AntdButton>
+            </Space>
+          </>
+        ) : (
+          <>
+            <Form.Item name="node_id" label="目标 Agent 节点" rules={[{ required: true, message: "请选择节点" }]}>
+              <AntdSelect
+                placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.0)"}
+                disabled={!onlineNodes.length}
+                options={onlineNodes.map((node) => ({ value: node.id, label: `${node.name} · ${node.url}` }))}
+              />
+            </Form.Item>
+            <Flex gap={8}>
+              <Form.Item name="base_image" label="基础运行镜像" style={{ flex: 1 }} rules={[{ required: true, message: "请输入镜像" }]}>
+                <AntdInput placeholder="pytorch:2.3.1-cuda12.1" />
+              </Form.Item>
+              <Form.Item name="gpu_device" label="GPU 设备(可空)" style={{ width: 160 }}>
+                <AntdInput placeholder="0 / 0,1 / all" />
+              </Form.Item>
+            </Flex>
+            <Flex gap={8}>
+              <Form.Item name="host_port" label="宿主端口(留空自动分配)" style={{ width: 200 }}>
+                <InputNumber min={1} max={65535} style={{ width: "100%" }} placeholder="自动" />
+              </Form.Item>
+              <Form.Item name="container_port" label="容器端口" style={{ width: 160 }}>
+                <InputNumber min={1} max={65535} style={{ width: "100%" }} />
+              </Form.Item>
+              <Form.Item name="restart_policy" label="重启策略" style={{ width: 160 }}>
+                <AntdSelect options={[
+                  { value: "no", label: "no" },
+                  { value: "on-failure", label: "on-failure" },
+                  { value: "always", label: "always" },
+                ]} />
+              </Form.Item>
+              <Form.Item name="health_timeout_s" label="健康超时(秒)" style={{ width: 140 }}>
+                <InputNumber min={1} max={3600} style={{ width: "100%" }} />
+              </Form.Item>
+            </Flex>
+            <Form.Item name="start_cmd" label="启动命令(容器内 sh -c 执行)" rules={[{ required: true, message: "请输入启动命令" }]}>
+              <AntdInput placeholder="python -m uvicorn app:app --port 8000" />
+            </Form.Item>
+            {precheck && (
+              <Alert
+                type={precheck.ok ? "success" : "error"}
+                showIcon
+                style={{ marginBottom: 12 }}
+                title={precheck.ok ? `预检通过${precheck.port ? `,将使用端口 ${precheck.port}` : ""}` : "预检未通过"}
+                description={precheck.issues.length ? (
+                  <ul style={{ margin: 0, paddingLeft: 16 }}>{precheck.issues.map((issue) => <li key={issue.code}>{issue.message}</li>)}</ul>
+                ) : undefined}
+              />
+            )}
+            <Space style={{ marginTop: 12 }}>
+              <AntdButton onClick={() => setStep(0)}>上一步</AntdButton>
+              <AntdButton loading={precheckBusy} onClick={() => void runPrecheck()}>启动预检</AntdButton>
+              <AntdButton type="primary" disabled={busy || !precheck?.ok} onClick={() => void submit()}>开始部署</AntdButton>
+            </Space>
+          </>
+        )}
+      </Form>
+    </Modal>
+  );
+}
+
+/** 与后端 jsonpath_query 对齐的本地路径解析($.a.b / [n] / [*] 子集)。 */
+function resolvePath(data: unknown, path: string): unknown[] {
+  const cleaned = path.trim().replace(/^\$/, "");
+  if (!cleaned) return [data];
+  const tokens = cleaned.match(/(\.?[A-Za-z_][\w-]*|\[\d+\]|\[\*\])/g) ?? [];
+  let current: unknown[] = [data];
+  for (const token of tokens) {
+    if (token.startsWith("[")) {
+      if (token === "[*]") {
+        current = current.flatMap((item) => (Array.isArray(item) ? item : []));
+      } else {
+        const index = Number(token.slice(1, -1));
+        current = current.filter(Array.isArray).map((item) => item[index]).filter((item) => item !== undefined);
+      }
+    } else {
+      const key = token.replace(/^\./, "");
+      current = current.flatMap((item) => (item && typeof item === "object" && key in (item as Record<string, unknown>) ? [(item as Record<string, unknown>)[key]] : []));
+    }
+  }
+  return current;
+}
+
+function ValidateModal({ service, testDatasets, onClose }: { service: AlgorithmService; testDatasets: TestDataset[]; onClose: () => void }) {
+  const [datasetId, setDatasetId] = useState<string>();
+  const [images, setImages] = useState<TestImage[]>([]);
+  const [imageId, setImageId] = useState<string>();
+  const [result, setResult] = useState<ServiceValidateResult | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!datasetId) return;
+    api.listTestImagesPage(datasetId, 0, 50).then((page) => {
+      setImages(page.items);
+      setImageId(page.items[0]?.id);
+    }).catch(() => setImages([]));
+  }, [datasetId]);
+
+  const runValidate = async () => {
+    if (!datasetId || !imageId) return;
+    setBusy(true);
+    setError("");
+    try {
+      setResult(await api.validateAlgorithmService(service.id, { test_dataset_id: datasetId, image_id: imageId }));
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "试跑失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <Modal
+      title={`试跑校验 · ${service.name}`}
+      open
+      onCancel={onClose}
+      footer={<AntdButton type="primary" loading={busy} disabled={!datasetId || !imageId} onClick={() => void runValidate()}>执行试跑</AntdButton>}
+      width={720}
+      destroyOnHidden
+    >
+      <Alert type="info" showIcon style={{ marginBottom: 12 }} title="选一张测试集图片走完整链路:上传 FTP → 渲染请求 → 真实调用 → 解析 → 与预期标注比对。" />
+      <Flex gap={12} style={{ marginBottom: 12 }}>
+        <AntdSelect
+          style={{ flex: 1 }}
+          placeholder="选择测试数据集"
+          value={datasetId}
+          onChange={(value) => { setDatasetId(value); setResult(null); }}
+          options={testDatasets.map((item) => ({ value: item.id, label: `${item.name}(${item.image_count} 张)` }))}
+        />
+        <AntdSelect
+          style={{ flex: 1 }}
+          placeholder="选择图片"
+          value={imageId}
+          onChange={setImageId}
+          disabled={!images.length}
+          options={images.map((item) => ({ value: item.id, label: item.file_name }))}
+        />
+      </Flex>
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 12 }} />}
+      {result && (
+        <div>
+          <Space wrap style={{ marginBottom: 8 }}>
+            <AntdTag color="green">命中 {result.matched}</AntdTag>
+            <AntdTag color="orange">漏检 {result.missed}</AntdTag>
+            <AntdTag color="red">误检 {result.false_alarms}</AntdTag>
+            <AntdTag color="blue">单图准确率 {(result.image_accuracy * 100).toFixed(1)}%</AntdTag>
+            <AntdTag>HTTP {result.http_status} · {result.latency_ms} ms</AntdTag>
+            {result.skipped_placeholders.length > 0 && <AntdTag color="gold">跳过字段: {result.skipped_placeholders.join(", ")}</AntdTag>}
+          </Space>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>解析出的预测:</Typography.Text>
+          <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 180, overflow: "auto" }}>
+            {JSON.stringify(result.detections, null, 2)}
+          </pre>
+        </div>
+      )}
+      {busy && <Spin />}
+    </Modal>
+  );
+}

@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_session, get_settings, get_storage
@@ -11,12 +12,19 @@ from app.core.config import Settings
 from app.core.errors import NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.storage import Storage
-from app.core.models import TestDataset, TestImage
+from app.core.models import TestAnnotation, TestClassLabel, TestDataset, TestImage
 from app.algorithm_test import datasets as test_datasets
+from app.algorithm_test import deploy_service
 from app.algorithm_test import expected_annotations as test_annotations
 from app.algorithm_test.ftp_import import request_cancel as request_import_cancel, run_async_test_import
 from app.algorithm_test.schemas import (
+    AlgorithmServiceCreate,
+    AlgorithmServiceResponse,
+    ParsedDetection,
     ReplaceTestAnnotationsRequest,
+    ServicePrecheckRequest,
+    ServiceValidateRequest,
+    ServiceValidateResponse,
     TestClassCreate,
     TestClassImportRequest,
     TestClassImportResponse,
@@ -236,6 +244,137 @@ def put_image_annotations(
     session: Session = Depends(get_session),
 ):
     return test_annotations.replace_test_annotations(session, test_dataset_id, image_id, payload.annotations)
+
+
+# ---------------------------------------------------------------------------
+# 算法服务管理
+# ---------------------------------------------------------------------------
+
+
+@router.get("/services", response_model=list[AlgorithmServiceResponse])
+def list_services(session: Session = Depends(get_session), settings: Settings = Depends(get_settings)) -> list[AlgorithmServiceResponse]:
+    return [AlgorithmServiceResponse.model_validate(item) for item in deploy_service.list_services(session, settings)]
+
+
+@router.post("/services/precheck")
+def precheck_service(payload: ServicePrecheckRequest, session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
+    return deploy_service.precheck(session, settings, payload.model_id, payload.node_id, payload.base_image, payload.port)
+
+
+@router.post("/services", response_model=AlgorithmServiceResponse, status_code=201)
+def post_service(
+    payload: AlgorithmServiceCreate,
+    request: Request,
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> AlgorithmServiceResponse:
+    service = deploy_service.create_service(
+        request.app.state.database.session_factory,
+        storage,
+        settings,
+        name=payload.name,
+        model_id=payload.model_id,
+        node_id=payload.node_id,
+        request_config=payload.request_config.model_dump(),
+        parse_config=payload.parse_config.model_dump(),
+        deploy_config=payload.deploy_config.model_dump(),
+        port=payload.deploy_config.host_port,
+    )
+    return AlgorithmServiceResponse.model_validate(service)
+
+
+@router.get("/services/{service_id}", response_model=AlgorithmServiceResponse)
+def get_service(service_id: str, session: Session = Depends(get_session), settings: Settings = Depends(get_settings)) -> AlgorithmServiceResponse:
+    service = deploy_service.get_service(session, service_id)
+    return AlgorithmServiceResponse.model_validate(deploy_service.sync_service_status(session, settings, service))
+
+
+@router.post("/services/{service_id}/start", response_model=AlgorithmServiceResponse)
+def start_service(service_id: str, session: Session = Depends(get_session), settings: Settings = Depends(get_settings)) -> AlgorithmServiceResponse:
+    return AlgorithmServiceResponse.model_validate(deploy_service.start_service(session, settings, service_id))
+
+
+@router.post("/services/{service_id}/stop", response_model=AlgorithmServiceResponse)
+def stop_service(service_id: str, session: Session = Depends(get_session), settings: Settings = Depends(get_settings)) -> AlgorithmServiceResponse:
+    return AlgorithmServiceResponse.model_validate(deploy_service.stop_service(session, settings, service_id))
+
+
+@router.get("/services/{service_id}/logs")
+def get_service_logs(service_id: str, tail: int = Query(default=400, ge=1, le=10000), session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
+    return {"service_id": service_id, "logs": deploy_service.service_logs(session, settings, service_id, tail=tail)}
+
+
+@router.delete("/services/{service_id}", status_code=204, response_class=Response, response_model=None)
+def remove_service(service_id: str, session: Session = Depends(get_session), settings: Settings = Depends(get_settings), storage: Storage = Depends(get_storage)) -> None:
+    deploy_service.delete_service(session, settings, storage, service_id)
+
+
+@router.post("/services/{service_id}/validate", response_model=ServiceValidateResponse)
+def validate_service(
+    service_id: str,
+    payload: ServiceValidateRequest,
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> ServiceValidateResponse:
+    """试跑校验:一张测试图片走完整链路(FTP 分发 → 渲染 → 真实调用 → 解析 → 与预期比对)。"""
+
+    from app.algorithm_test import service_invoke
+
+    service = deploy_service.get_service(session, service_id)
+    if service.status != "running":
+        raise ValidationError("algorithm_service_not_running", "服务不在运行状态,无法试跑。")
+    test_dataset = test_datasets.get_test_dataset(session, payload.test_dataset_id)
+    image = test_datasets.get_test_image_in_dataset(session, payload.test_dataset_id, payload.image_id)
+    service_invoke.ensure_image_on_ftp(settings, storage, test_dataset, image)
+    session.commit()
+    context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config)
+    from app.algorithm_test.jsonpath import render_request
+
+    url, _headers, body, skipped = render_request(service.request_config, context)
+    http_status, latency_ms, response = service_invoke.call_service(service.request_config, context)
+    if http_status >= 400:
+        raise ValidationError("algorithm_service_call_failed", f"服务返回 HTTP {http_status}。")
+    detections = service_invoke.parse_detections(service.parse_config, response)
+    annotations = list(session.scalars(select(TestAnnotation).where(TestAnnotation.test_image_id == image.id)))
+    class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
+    comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou)
+    return ServiceValidateResponse(
+        request_url=url,
+        request_body=body,
+        http_status=http_status,
+        latency_ms=round(latency_ms, 2),
+        detections=[ParsedDetection(**item) for item in detections],
+        skipped_placeholders=skipped,
+        matched=comparison["matched"],
+        missed=comparison["missed"],
+        false_alarms=comparison["false_alarms"],
+        image_accuracy=round(comparison["image_accuracy"], 4),
+    )
+
+
+@router.get("/deploy/nodes")
+def list_deploy_nodes(settings: Settings = Depends(get_settings)):
+    """可部署节点:在线状态 + services_supported + 已占端口(平台侧)。"""
+
+    from app.settings.service import SettingsService
+    from sqlalchemy import select as sa_select
+    from app.core.models import AlgorithmService as AlgorithmServiceModel
+
+    nodes_out: list[dict] = []
+    for node in SettingsService(settings).list_training_nodes():
+        if not node.get("enabled", True):
+            continue
+        info: dict = {"id": node.get("id"), "name": node.get("name"), "url": node.get("url"), "status": "offline", "services_supported": False, "devices": []}
+        try:
+            deploy_service.check_node_services(node)
+            info["services_supported"] = True
+            info["status"] = "online"
+        except Exception as exc:  # noqa: BLE001 - 单节点异常降级展示
+            info["error"] = str(exc)
+        nodes_out.append(info)
+    return nodes_out
 
 
 # ---------------------------------------------------------------------------

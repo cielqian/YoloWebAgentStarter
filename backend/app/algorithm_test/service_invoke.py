@@ -1,0 +1,173 @@
+"""算法服务的单次调用:FTP 分发占位上下文 → HTTP 调用 → JSONPath 解析 → 与预期比对。
+
+试跑校验(向导 Step1)与 P3 测试任务执行共用这一层;P3 的指标引擎在此之上
+做全量聚合。
+"""
+
+from __future__ import annotations
+
+import time
+import uuid
+from typing import Any
+
+import httpx
+from sqlalchemy.orm import Session
+
+from app.algorithm_test.jsonpath import jsonpath_query, render_request
+from app.core.config import Settings
+from app.core.errors import ValidationError
+from app.core.models import TestAnnotation, TestDataset, TestImage
+from app.core.storage import Storage
+from app.core.time import utc_now
+from app.ftp.service import FtpService, join_ftp_path
+
+
+def ensure_image_on_ftp(settings: Settings, storage: Storage, test_dataset: TestDataset, image: TestImage) -> str:
+    """确保测试图片已上传到数据集的 FTP 目录,返回相对路径(幂等)。"""
+
+    if image.ftp_path:
+        return image.ftp_path
+    ftp_dir = test_dataset.ftp_dir or f"/ywa-test/{test_dataset.id}"
+    FtpService(settings).upload(ftp_dir, image.storage_name, storage.test_image_path(test_dataset.id, image.storage_name).read_bytes())
+    path = join_ftp_path(ftp_dir, image.storage_name)
+    image.ftp_path = path
+    image.ftp_uploaded_at = utc_now()
+    return path
+
+
+def build_call_context(
+    *,
+    host: str,
+    test_dataset: TestDataset,
+    image: TestImage,
+    deploy_config: dict,
+) -> dict[str, str]:
+    """组装一次调用的占位符上下文。"""
+
+    context = {
+        "host": host,
+        "request_id": uuid.uuid4().hex,
+        "image_url": image.ftp_path or "",
+    }
+    if image.point_id:
+        context["object_id"] = image.point_id
+    task_type_map = (deploy_config or {}).get("task_type_map") or {}
+    if test_dataset.task_type in task_type_map:
+        context["type"] = str(task_type_map[test_dataset.task_type])
+    return context
+
+
+def call_service(request_config: dict, context: dict[str, str], *, timeout: float = 30.0) -> tuple[int, float, Any]:
+    """渲染并发起一次同步调用,返回 (http_status, latency_ms, response_json)。"""
+
+    url, headers, body, _skipped = render_request(request_config, context)
+    method = str(request_config.get("method") or "POST").upper()
+    started = time.perf_counter()
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            if method == "PUT":
+                response = client.put(url, json=body, headers=headers)
+            else:
+                response = client.post(url, json=body, headers=headers)
+    except httpx.HTTPError as exc:
+        raise ValidationError("algorithm_service_call_failed", f"调用算法服务失败: {exc.__class__.__name__}") from exc
+    latency_ms = (time.perf_counter() - started) * 1000
+    try:
+        payload = response.json()
+    except ValueError as exc:
+        raise ValidationError("algorithm_service_bad_response", f"服务返回的不是 JSON(HTTP {response.status_code})。") from exc
+    return response.status_code, latency_ms, payload
+
+
+def _normalize_bbox(values: list[float], bbox_format: str, width: int | None = None, height: int | None = None) -> list[float] | None:
+    """把服务返回的 bbox 归一为 [x, y, w, h](绝对像素,左上角原点)。"""
+
+    if len(values) < 4:
+        return None
+    x, y, b, d = float(values[0]), float(values[1]), float(values[2]), float(values[3])
+    if bbox_format == "xyxy":
+        return [min(x, b), min(y, d), abs(b - x), abs(d - y)]
+    if bbox_format == "xywh_center":
+        return [x - b / 2, y - d / 2, b, d]
+    return [x, y, b, d]  # xywh_topleft
+
+
+def parse_detections(parse_config: dict, response: Any) -> list[dict[str, Any]]:
+    """按 JSONPath 绑定从响应提取预测列表,归一为 {label, score, bbox, polygon?}。"""
+
+    root_path = str(parse_config.get("root_path") or "$")
+    rows = jsonpath_query(response, root_path)
+    detections: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        labels = jsonpath_query(row, str(parse_config.get("label_path") or "label"))
+        scores = jsonpath_query(row, str(parse_config.get("score_path") or "score"))
+        bboxes = jsonpath_query(row, str(parse_config.get("bbox_path") or "bbox"))
+        label = str(labels[0]) if labels else ""
+        score = float(scores[0]) if scores and isinstance(scores[0], (int, float)) else 0.0
+        bbox = None
+        if bboxes and isinstance(bboxes[0], list):
+            bbox = _normalize_bbox([float(item) for item in bboxes[0][:4]], str(parse_config.get("bbox_format") or "xyxy"))
+        polygon = None
+        polygon_path = parse_config.get("polygon_path")
+        if polygon_path:
+            polygons = jsonpath_query(row, str(polygon_path))
+            if polygons and isinstance(polygons[0], list):
+                polygon = [[float(point[0]), float(point[1])] for point in polygons[0] if len(point) >= 2]
+        detections.append({"label": label, "score": score, "bbox": bbox, "polygon": polygon})
+    return detections
+
+
+def _bbox_iou(left: list[float], right: list[float]) -> float:
+    x1, y1 = max(left[0], right[0]), max(left[1], right[1])
+    x2, y2 = min(left[0] + left[2], right[0] + right[2]), min(left[1] + left[3], right[1] + right[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    area_left, area_right = left[2] * left[3], right[2] * right[3]
+    union = area_left + area_right - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def _annotation_bbox(annotation: TestAnnotation) -> list[float] | None:
+    if annotation.x is None or annotation.y is None:
+        return None
+    return [float(annotation.x), float(annotation.y), float(annotation.width or 0), float(annotation.height or 0)]
+
+
+def compare_with_expected(
+    detections: list[dict[str, Any]],
+    annotations: list[TestAnnotation],
+    class_names: dict[str, str],
+    *,
+    iou_threshold: float = 0.5,
+) -> dict[str, int]:
+    """单图比对:预测按分数降序与同类预期做贪心 IoU 匹配。class_names: class_id → name。"""
+
+    ordered = sorted(detections, key=lambda item: item.get("score") or 0.0, reverse=True)
+    unmatched_gt = {index for index, _ in enumerate(annotations)}
+    matched = 0
+    false_alarms = 0
+    for detection in ordered:
+        bbox = detection.get("bbox")
+        if not bbox:
+            false_alarms += 1
+            continue
+        best_index, best_iou = None, 0.0
+        for index in unmatched_gt:
+            annotation = annotations[index]
+            if class_names.get(annotation.test_class_id, "") != detection.get("label"):
+                continue
+            gt_bbox = _annotation_bbox(annotation)
+            if not gt_bbox:
+                continue
+            iou = _bbox_iou(bbox, gt_bbox)
+            if iou > best_iou:
+                best_index, best_iou = index, iou
+        if best_index is not None and best_iou >= iou_threshold:
+            matched += 1
+            unmatched_gt.discard(best_index)
+        else:
+            false_alarms += 1
+    missed = len(unmatched_gt)
+    total = matched + missed + false_alarms
+    return {"matched": matched, "missed": missed, "false_alarms": false_alarms, "image_accuracy": (matched / total) if total else 1.0}

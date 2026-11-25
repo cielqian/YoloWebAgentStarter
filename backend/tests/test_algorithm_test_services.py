@@ -1,0 +1,263 @@
+"""算法服务编排与试跑校验:mock remote_client 与 FTP,本地起真实 HTTP 服务。"""
+
+from __future__ import annotations
+
+import io
+import json
+import threading
+import time
+from dataclasses import replace
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.algorithm_test import deploy_service, service_invoke
+from app.algorithm_deploy import remote_client
+from app.core.models import AlgorithmService, ClassLabel, Dataset, ModelVersion, TestAnnotation, TestClassLabel, TestDataset, TestImage
+from app.ftp import service as ftp_service_module
+
+
+def png_bytes(color: str = "#4477aa", size: tuple[int, int] = (100, 100)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+@pytest.fixture
+def seeded(client: TestClient, tmp_path: Path):
+    """造齐:onnx 模型 + 训练数据集类别 + 测试数据集/图片/预期标注 + 源码目录。"""
+
+    session_factory = client.app.state.database.session_factory
+    storage = client.app.state.storage
+    with session_factory() as session:
+        dataset = Dataset(id="ds1", name="训练集", task_type="detect")
+        session.add(dataset)
+        session.flush()
+        crack = ClassLabel(id="cls-crack", dataset_id="ds1", class_index=0, name="crack", color="#22c55e")
+        rust = ClassLabel(id="cls-rust", dataset_id="ds1", class_index=1, name="rust", color="#f97316")
+        session.add_all([crack, rust])
+        model_file = tmp_path / "model.onnx"
+        model_file.write_bytes(b"onnx-bytes")
+        model = ModelVersion(
+            id="mdl1", name="yolo11n-crack", version="v3", source="training_task", artifact_type="best",
+            format="onnx", task_type="detect", engine_type="ultralytics", model_path=str(model_file),
+            status="active", metrics_json={}, notes="", dataset_id="ds1",
+        )
+        session.add(model)
+
+        test_dataset = TestDataset(id="tds1", name="塔筒裂缝-测试集", task_type="detect", source="local")
+        session.add(test_dataset)
+        session.flush()
+        tcls = TestClassLabel(id="tcls-crack", test_dataset_id="tds1", class_index=0, name="crack", color="#22c55e")
+        tcls2 = TestClassLabel(id="tcls-rust", test_dataset_id="tds1", class_index=1, name="rust", color="#f97316")
+        session.add_all([tcls, tcls2])
+        storage_name, width, height = storage.write_test_image("tds1", "timg1", "IMG_0428.png", png_bytes(), max_bytes=10 * 1024 * 1024)
+        image = TestImage(id="timg1", test_dataset_id="tds1", file_name="IMG_0428.png", storage_name=storage_name, width=width, height=height, status="unmarked")
+        session.add(image)
+        session.add(TestAnnotation(id="tann1", test_image_id="timg1", test_dataset_id="tds1", test_class_id="tcls-crack", type="bbox", x=10, y=10, width=40, height=40, source="manual", sort_order=0))
+        session.commit()
+
+    source_root = tmp_path / "serving"
+    (source_root / "common_service_onnx").mkdir(parents=True)
+    (source_root / "common_service_onnx" / "inferencer_mapping.json").write_text("{}", encoding="utf-8")
+    (source_root / "common_service_onnx" / "app.py").write_text("print('svc')\n", encoding="utf-8")
+    return {"model_id": "mdl1"}
+
+
+@pytest.fixture
+def fake_agent(monkeypatch):
+    """mock 远端 agent 协议:记录调用并让部署停在 ready,由测试驱动状态。"""
+
+    calls: dict[str, object] = {}
+    agent_state = {"status": "ready"}
+
+    monkeypatch.setattr(deploy_service, "check_node_services", lambda node: {"services_supported": True})
+    monkeypatch.setattr(remote_client, "create_service", lambda node, spec: calls.setdefault("create", spec) or {"service_id": spec["service_id"], "status": "pending"})
+    monkeypatch.setattr(remote_client, "upload_workspace", lambda node, service_id, archive: calls.setdefault("upload", str(archive)) or {"status": "ready"})
+    monkeypatch.setattr(remote_client, "start_service", lambda node, service_id: calls.setdefault("start", service_id) or {"status": agent_state["status"]})
+    monkeypatch.setattr(remote_client, "service_status", lambda node, service_id: {"status": agent_state["status"]})
+    monkeypatch.setattr(remote_client, "service_logs", lambda node, service_id, tail=400: "container log line")
+    monkeypatch.setattr(remote_client, "stop_service", lambda node, service_id: {"status": "stopped"})
+    monkeypatch.setattr(remote_client, "delete_service", lambda node, service_id: calls.setdefault("delete", service_id))
+    return {"calls": calls, "state": agent_state}
+
+
+def _configure_settings(client: TestClient, tmp_path: Path, monkeypatch) -> None:
+    """client fixture 的 settings 是 frozen dataclass:替换 app.state 上的副本。"""
+
+    settings = replace(client.app.state.settings, algorithm_deploy_source_dir=None)
+    # source_dir 在 seeded fixture 的 tmp_path 里,这里重建一份指向
+    source_root = tmp_path / "serving"
+    client.app.state.settings = replace(settings, algorithm_deploy_source_dir=source_root)
+
+
+def _add_node(client: TestClient, monkeypatch) -> str:
+    """注册一个训练节点(monkeypatch 掉 SettingsService 的节点读写,避免真实配置文件)。"""
+
+    monkeypatch.setattr(
+        "app.algorithm_test.deploy_service.SettingsService.list_training_nodes",
+        lambda self: [{"id": "node-1", "name": "node-01", "url": "http://127.0.0.1:18010", "token": "", "enabled": True}],
+    )
+    return "node-1"
+
+
+def _wait_status(client: TestClient, service_id: str, expected: set[str], timeout: float = 10.0) -> dict:
+    deadline = time.monotonic() + timeout
+    payload = {}
+    while time.monotonic() < deadline:
+        payload = client.get(f"/api/algorithm-test/services/{service_id}").json()
+        if payload.get("status") in expected:
+            return payload
+        time.sleep(0.2)
+    return payload
+
+
+def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "crack-detect-v3",
+        "model_id": "mdl1",
+        "node_id": node_id,
+        "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
+        "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
+        "deploy_config": {"base_image": "pytorch:2.3.1", "container_port": 8000, "start_cmd": "uvicorn app:app --port 8000", "health_timeout_s": 5},
+    })
+    assert response.status_code == 201, response.text
+    service_id = response.json()["id"]
+    assert response.json()["status"] in ("creating", "starting")
+
+    fake_agent["state"]["status"] = "running"
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+    assert fake_agent["calls"]["create"]["health_timeout_s"] == 5
+    assert payload["port"] >= 20011
+
+    # 列表惰性同步可读
+    listed = client.get("/api/algorithm-test/services").json()
+    assert any(item["id"] == service_id for item in listed)
+
+    # 停止 / 日志 / 删除
+    assert client.post(f"/api/algorithm-test/services/{service_id}/stop").json()["status"] == "stopped"
+    assert "container log line" in client.get(f"/api/algorithm-test/services/{service_id}/logs").json()["logs"]
+    assert client.delete(f"/api/algorithm-test/services/{service_id}").status_code == 204
+
+
+def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    monkeypatch.setattr(remote_client, "create_service", lambda node, spec: (_ for _ in ()).throw(deploy_service.ValidationError("algorithm_deploy_node_error", "agent 拒绝")))
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "bad-service", "model_id": "mdl1", "node_id": node_id,
+        "request_config": {"url_template": "http://{{host}}/x"},
+        "deploy_config": {"base_image": "img", "start_cmd": "x"},
+    })
+    assert response.status_code == 201
+    payload = _wait_status(client, response.json()["id"], {"failed"})
+    assert payload["status"] == "failed"
+    assert "agent 拒绝" in (payload["last_health_error"] or "")
+
+
+def test_precheck_rejects_pt_model(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        model = session.get(ModelVersion, "mdl1")
+        model.format = "pt"
+        session.commit()
+    _add_node(client, monkeypatch)
+    response = client.post("/api/algorithm-test/services/precheck", json={"model_id": "mdl1", "node_id": "node-1", "base_image": "img"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is False
+    assert any(item["code"] == "model_format_unsupported" for item in body["issues"])
+
+
+def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """试跑校验全链路:本地起真 HTTP 服务返回固定 JSON,FTP 上传打桩。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_POST(self) -> None:  # noqa: N802
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = json.loads(self.rfile.read(length) or b"{}")
+            # 服务端模拟:识别出 crack(与预期框 10,10,40,40 高 IoU)+ 一个误检
+            payload = {"detections": [
+                {"label": "crack", "score": 0.92, "bbox": [10, 10, 50, 50]},
+                {"label": "rust", "score": 0.55, "bbox": [70, 70, 90, 90]},
+            ]}
+            assert "imageUrlList" in json.dumps(body) or "requestId" in body, body
+            data = json.dumps(payload).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def log_message(self, format: str, *args) -> None:  # noqa: A002
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    port = server.server_address[1]
+    try:
+        uploaded: list[tuple[str, str]] = []
+        monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: uploaded.append((directory, name)) or None)
+
+        session_factory = client.app.state.database.session_factory
+        with session_factory() as session:
+            service = AlgorithmService(
+                id="asvc1", name="crack-detect-v3", model_id="mdl1", node_id=node_id, host="127.0.0.1", port=20011,
+                status="running",
+                request_config={
+                    "method": "POST",
+                    "url_template": f"http://127.0.0.1:{port}/picAnalyse",
+                    "headers": {"Content-Type": "application/json"},
+                    "body_template": {
+                        "requestId": "{{request_id}}",
+                        "objectList": [{"objectId": "{{object_id}}", "imageUrlList": ["{{image_url}}"]}],
+                    },
+                },
+                parse_config={"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
+                deploy_config={"base_image": "img", "start_cmd": "x", "container_name": "c1", "container_port": 8000, "health_timeout_s": 5, "restart_policy": "no", "response_mode": "sync", "task_type_map": {}},
+            )
+            session.add(service)
+            session.commit()
+
+        response = client.post("/api/algorithm-test/services/asvc1/validate", json={"test_dataset_id": "tds1", "image_id": "timg1"})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        assert body["http_status"] == 200
+        assert len(body["detections"]) == 2
+        # crack 命中预期;rust 是误检;image_id 未配 point_id → objectId 字段被剔除
+        assert body["matched"] == 1
+        assert body["false_alarms"] == 1
+        assert body["missed"] == 0
+        assert "object_id" in body["skipped_placeholders"]
+        # FTP 分发被调用且路径回填
+        assert uploaded and uploaded[0][0] == "/ywa-test/tds1"
+        with session_factory() as session:
+            image = session.get(TestImage, "timg1")
+            assert image.ftp_path == "/ywa-test/tds1/" + image.storage_name
+    finally:
+        server.shutdown()
+
+
+def test_ensure_image_on_ftp_is_idempotent(client: TestClient, seeded, tmp_path: Path, monkeypatch) -> None:
+    session_factory = client.app.state.database.session_factory
+    calls: list[str] = []
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: calls.append(name) or None)
+    with session_factory() as session:
+        test_dataset = session.get(TestDataset, "tds1")
+        image = session.get(TestImage, "timg1")
+        image.ftp_path = None
+        session.commit()
+        first = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, test_dataset, image)
+        second = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, test_dataset, image)
+    assert first == second and first.startswith("/ywa-test/tds1/")
+    assert len(calls) == 1

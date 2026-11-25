@@ -199,6 +199,103 @@ class ReplaceTestAnnotationsRequest(BaseModel):
     annotations: list[TestAnnotationInput] = Field(max_length=10000)
 
 
+class ServiceRequestConfig(BaseModel):
+    """Step1 调用与解析:URL/请求体模板 + JSONPath 绑定。"""
+
+    method: Literal["POST", "PUT"] = "POST"
+    url_template: str = Field(min_length=1, max_length=2048)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body_template: dict | None = None
+
+
+class ServiceParseConfig(BaseModel):
+    root_path: str = Field(default="$.detections[*]")
+    label_path: str = "label"
+    score_path: str = "score"
+    bbox_path: str = "bbox"
+    bbox_format: Literal["xyxy", "xywh_topleft", "xywh_center"] = "xyxy"
+    polygon_path: str | None = None
+
+
+class ServiceDeployConfig(BaseModel):
+    """Step2 节点配置:容器运行参数。"""
+
+    base_image: str = Field(min_length=1, max_length=255)
+    container_name: str = Field(default="", max_length=128)
+    container_port: int | None = Field(default=None, ge=1, le=65535)
+    host_port: int | None = Field(default=None, ge=1, le=65535)
+    start_cmd: str = Field(min_length=1, max_length=2048)
+    health_timeout_s: int = Field(default=120, ge=1, le=3600)
+    restart_policy: Literal["no", "on-failure", "always", "unless-stopped"] = "no"
+    gpu_device: str | None = Field(default=None, max_length=64)
+    response_mode: Literal["sync", "callback"] = "sync"
+    task_type_map: dict[str, str] = Field(default_factory=dict)
+
+
+class AlgorithmServiceCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    model_id: str = Field(min_length=1)
+    node_id: str = Field(min_length=1)
+    request_config: ServiceRequestConfig
+    parse_config: ServiceParseConfig = Field(default_factory=ServiceParseConfig)
+    deploy_config: ServiceDeployConfig
+
+
+class AlgorithmServiceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    model_id: str
+    node_id: str
+    host: str | None
+    port: int | None
+    status: str
+    request_config: dict
+    parse_config: dict
+    deploy_config: dict
+    last_health_at: datetime | None
+    last_health_error: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ServicePrecheckRequest(BaseModel):
+    model_id: str = Field(min_length=1)
+    node_id: str = Field(min_length=1)
+    base_image: str = Field(min_length=1, max_length=255)
+    port: int | None = Field(default=None, ge=1, le=65535)
+
+
+class ServiceValidateRequest(BaseModel):
+    """试跑校验:选一张测试集图片走完整链路。"""
+
+    test_dataset_id: str = Field(min_length=1)
+    image_id: str = Field(min_length=1)
+    confidence: float = Field(default=0.25, ge=0, le=1)
+    iou: float = Field(default=0.5, ge=0, le=1)
+
+
+class ParsedDetection(BaseModel):
+    label: str
+    score: float
+    bbox: list[float] | None = None
+    polygon: list[list[float]] | None = None
+
+
+class ServiceValidateResponse(BaseModel):
+    request_url: str
+    request_body: dict
+    http_status: int
+    latency_ms: float
+    detections: list[ParsedDetection]
+    skipped_placeholders: list[str]
+    matched: int
+    missed: int
+    false_alarms: int
+    image_accuracy: float
+
+
 class TestAnnotationResponse(BaseModel):
     id: str
     image_id: str

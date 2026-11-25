@@ -9,6 +9,7 @@ import {
   Popconfirm,
   Progress,
   Radio,
+  Segmented,
   Select as AntdSelect,
   Space,
   Table,
@@ -21,6 +22,7 @@ import {
 import { InboxOutlined, MoreOutlined } from "@ant-design/icons";
 import { api, type UploadProgress } from "../api/client";
 import { AnnotationView } from "../App";
+import { ServiceManageView } from "./ServiceManageView";
 import type { AnnotationDraft } from "../annotation/AnnotationCanvas";
 import { confirmDialog } from "../components/confirm";
 import { Toast } from "../components/Toast";
@@ -90,6 +92,7 @@ type PageMode = { kind: "list" } | { kind: "annotation"; dataset: TestDataset; i
  * 与训练数据集完全独立;后续阶段在此模块内追加 算法服务管理 / 测试任务 / 记录。
  */
 export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
+  const [section, setSection] = useState<"datasets" | "services">("datasets");
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [mode, setMode] = useState<PageMode>({ kind: "list" });
   const [busy, setBusy] = useState(false);
@@ -336,6 +339,10 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     }
   };
 
+  if (section === "services") {
+    return <ServiceManageView />;
+  }
+
   if (mode.kind === "annotation") {
     return (
       <>
@@ -445,9 +452,18 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
       {uploadProgress && <UploadProgressToast label="上传测试图片" progress={uploadProgress.progress} />}
       <header style={{ marginBottom: 16 }}>
+        <Segmented
+          value={section}
+          onChange={(value) => setSection(value as "datasets" | "services")}
+          options={[
+            { value: "datasets", label: "测试数据集" },
+            { value: "services", label: "算法服务" },
+          ]}
+          style={{ marginBottom: 8 }}
+        />
         <Typography.Title level={4} style={{ margin: 0 }}>算法测试 · 测试数据集</Typography.Title>
         <Typography.Text type="secondary">
-          管理独立的测试数据集并标记预期结果。后续「算法服务配置」「测试任务制定」将在本模块内开放。
+          管理独立的测试数据集并标记预期结果,任务执行时按 FTP 相对路径分发给算法服务。
         </Typography.Text>
       </header>
       <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", gap: 12 }}>
