@@ -336,7 +336,7 @@ def validate_service(
     image = test_datasets.get_test_image_in_dataset(session, payload.test_dataset_id, payload.image_id)
     service_invoke.ensure_image_on_ftp(settings, storage, test_dataset, image)
     session.commit()
-    context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config)
+    context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config, settings=settings, port=service.port)
     from app.algorithm_test.jsonpath import render_request
 
     url, _headers, body, skipped = render_request(service.request_config, context)

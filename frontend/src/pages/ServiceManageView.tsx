@@ -24,11 +24,12 @@ import { Toast } from "../components/Toast";
 import type { AlgorithmService, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
 
 const PLACEHOLDER_HELP: Array<[string, string]> = [
-  ["{{host}}", "所选 Agent 节点地址"],
+  ["{{host}}", "所选 Agent 节点 IP"],
   ["{{image_url}}", "当前测试图片的 FTP 相对路径"],
   ["{{object_id}}", "测试图片的巡视点位 ID(可空)"],
   ["{{type}}", "任务类型映射(Step2 配置)"],
   ["{{request_id}}", "每次调用自动生成的 UUID"],
+  ["{{port}}", "分配的宿主端口"],
   ["{{callback_host}}", "平台回调地址 IP(附录N requestHostIp)"],
   ["{{callback_port}}", "平台回调端口(附录N requestHostPort)"],
   ["{{image_normal_url}}", "判别基准图 URL(附录N imageNormalUrlPath,可空)"],
@@ -282,7 +283,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   onNotify: (message: string) => void;
   onError: (message: string) => void;
 }) {
-  const [step, setStep] = useState(0);
+  const [step, setStep] = useState(0); // 0 = 节点与容器配置, 1 = 调用与解析
   const [form] = Form.useForm<WizardValues>();
   const [precheck, setPrecheck] = useState<ServicePrecheckResult | null>(null);
   const [precheckBusy, setPrecheckBusy] = useState(false);
@@ -290,12 +291,16 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   const [parsedPreview, setParsedPreview] = useState<string>("");
   const [nodeImages, setNodeImages] = useState<Array<{ name: string; id: string; size: string }>>([]);
   const [imagesLoading, setImagesLoading] = useState(false);
+  const [treeData, setTreeData] = useState<unknown>(null);
+  const [pickedPath, setPickedPath] = useState("");
 
   useEffect(() => {
     if (!open) {
       setStep(0);
       setPrecheck(null);
       setParsedPreview("");
+      setTreeData(null);
+      setPickedPath("");
       form.resetFields();
     }
   }, [open, form]);
@@ -338,6 +343,36 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
     } catch {
       onError("样例 JSON 或路径不合法,请检查。");
     }
+  };
+
+  /** 对象树点选 → 自动生成 JSONPath 填入解析字段。 */
+  const applyPick = (target: "root" | "label" | "score" | "bbox") => {
+    if (!pickedPath) return;
+    if (target === "root") {
+      // 指向数组元素或数组本身 → 列表根 = 父数组加 [*]
+      let root = pickedPath.replace(/\[\d+\]$/, "[*]");
+      if (!/\[\*\]$/.test(root)) root = `${root}[*]`;
+      form.setFieldValue("root_path", root);
+      setTreeData(treeData); // 保持树
+      onNotify(`列表根已设为 ${root}`);
+      return;
+    }
+    // 叶子相对路径:去掉 root 前缀后的属性链
+    const strip = (path: string) => path.replace(/^\$?\.?/, "").replace(/\[\d+\]/g, "").replace(/\[\*\]/g, "");
+    const rootChain = strip(String(form.getFieldValue("root_path") || "")).split(".").filter(Boolean);
+    let chain = strip(pickedPath).split(".").filter(Boolean);
+    // 去掉与列表根相同的前缀(root 行内不再有 detections 这一层)
+    let index = 0;
+    while (index < rootChain.length && index < chain.length && rootChain[index] === chain[index]) index += 1;
+    if (index === 0 && rootChain.length > 0 && chain.length > rootChain.length) {
+      // root 可能是 [*] 索引形式无法前缀匹配:回退用完整相对链的最后 rootDepth+1 段
+      chain = chain.slice(Math.max(0, chain.length - rootChain.length - 1));
+    } else {
+      chain = chain.slice(index);
+    }
+    const relative = chain.join(".");
+    form.setFieldValue(`${target}_path`, relative || pickedPath);
+    onNotify(`${target === "label" ? "类别" : target === "score" ? "分数" : "框"}路径已设为 ${relative || pickedPath}`);
   };
 
   const submit = async () => {
@@ -386,6 +421,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           container_port: values.container_port ?? null,
           host_port: values.host_port ?? null,
           start_cmd: (values.start_cmd || "").trim(),
+          model_target_dir: (values.model_target_dir || "").trim(),
           health_timeout_s: values.health_timeout_s ?? 120,
           restart_policy: values.restart_policy ?? "no",
           gpu_device: values.gpu_device?.trim() || null,
@@ -402,20 +438,21 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
   };
 
   const onlineNodes = nodes.filter((node) => node.status === "online" && node.services_supported);
+  const selectedNode = onlineNodes.find((node) => node.id === form.getFieldValue("node_id"));
 
   return (
     <Modal
       title="新增算法服务"
       open={open}
       onCancel={onClose}
-      width={760}
+      width={800}
       footer={null}
       destroyOnHidden
     >
       <Steps
         size="small"
         current={step}
-        items={[{ title: "调用与解析" }, { title: "节点配置" }]}
+        items={[{ title: "节点与容器配置" }, { title: "调用与解析" }]}
         style={{ marginBottom: 20 }}
       />
       <Form
@@ -423,7 +460,6 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
         layout="vertical"
         onValuesChange={(changed) => {
           if (changed.node_id) {
-            // 切换节点:拉取该节点已安装镜像供下拉
             setNodeImages([]);
             setImagesLoading(true);
             api.listDeployNodeImages(String(changed.node_id))
@@ -433,7 +469,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           }
         }}
         initialValues={{
-          url_template: "http://{{host}}:PORT/picAnalyse",
+          url_template: "http://{{host}}:{{port}}/picAnalyse",
           root_path: "$.detections[*]",
           label_path: "label",
           score_path: "score",
@@ -444,13 +480,13 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           container_port: 8000,
           response_mode: "sync",
           callback_timeout_s: 120,
+          model_target_dir: "",
           env_template: "SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nPYTHONUNBUFFERED=1",
         }}>
         {step === 0 ? (
           <>
-            <Alert type="info" showIcon style={{ marginBottom: 12 }} title={<>占位符:{PLACEHOLDER_HELP.map(([token, desc]) => <AntdTag key={token} style={{ marginInlineEnd: 4 }}>{token} {desc}</AntdTag>)}</>} />
             <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
-              <AntdInput placeholder="例如:crack-detect-v3" />
+              <AntdInput placeholder="例如:crack-detect-v3" autoFocus />
             </Form.Item>
             <Form.Item name="model_id" label="算法模型(仅 ONNX / OM 可部署)" rules={[{ required: true, message: "请选择模型" }]}>
               <AntdSelect
@@ -459,42 +495,9 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
               />
             </Form.Item>
-            <Form.Item name="url_template" label="接口地址模板" rules={[{ required: true, message: "请输入 URL 模板" }]}>
-              <AntdInput placeholder="http://{{host}}:20011/picAnalyse" />
-            </Form.Item>
-            <Form.Item name="body_template" label="请求体模板(JSON,占位符逐张替换;未匹配字段会被跳过)">
-              <AntdInput.TextArea rows={6} placeholder={'{\n  "requestId": "{{request_id}}",\n  "objectList": [{ "imageUrlList": ["{{image_url}}"] }]\n}'} />
-            </Form.Item>
-            <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>返回结果解析(JSONPath 绑定)</Typography.Text>
-            <Flex gap={8}>
-              <Form.Item name="root_path" style={{ flex: 1 }}><AntdInput addonBefore="根" /></Form.Item>
-              <Form.Item name="label_path" style={{ width: 140 }}><AntdInput addonBefore="类别" /></Form.Item>
-              <Form.Item name="score_path" style={{ width: 140 }}><AntdInput addonBefore="分数" /></Form.Item>
-            </Flex>
-            <Flex gap={8}>
-              <Form.Item name="bbox_path" style={{ flex: 1 }}><AntdInput addonBefore="框" /></Form.Item>
-              <Form.Item name="bbox_format" style={{ width: 180 }}>
-                <AntdSelect options={[
-                  { value: "xyxy", label: "xyxy(左上+右下)" },
-                  { value: "xywh_topleft", label: "xywh(左上+宽高)" },
-                  { value: "xywh_center", label: "xywh(中心+宽高)" },
-                ]} />
-              </Form.Item>
-            </Flex>
-            <Form.Item label="服务返回样例(粘贴后点「解析预览」验证绑定)">
-              <AntdInput.TextArea rows={4} value={sampleResponse} onChange={(event) => setSampleResponse(event.target.value)} />
-            </Form.Item>
-            {parsedPreview && <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 140, overflow: "auto" }}>{parsedPreview}</pre>}
-            <Space style={{ marginTop: 12 }}>
-              <AntdButton onClick={previewParsing}>解析预览</AntdButton>
-              <AntdButton type="primary" onClick={() => setStep(1)}>下一步:节点配置</AntdButton>
-            </Space>
-          </>
-        ) : (
-          <>
-            <Form.Item name="node_id" label="目标 Agent 节点" rules={[{ required: true, message: "请选择节点" }]}>
+            <Form.Item name="node_id" label="服务器节点(Agent)" rules={[{ required: true, message: "请选择节点" }]}>
               <AntdSelect
-                placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.0)"}
+                placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.1)"}
                 disabled={!onlineNodes.length}
                 options={onlineNodes.map((node) => ({ value: node.id, label: `${node.name} · ${node.url}` }))}
               />
@@ -520,27 +523,13 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                   getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
                 />
               </Form.Item>
-              <Form.Item noStyle shouldUpdate={(prev, next) => prev.node_id !== next.node_id}>
-                {() => null}
-              </Form.Item>
               <Form.Item name="gpu_device" label="GPU 设备(可空)" style={{ width: 160 }}>
                 <AntdInput placeholder="0 / 0,1 / all" />
               </Form.Item>
             </Flex>
-            <Form.Item noStyle shouldUpdate={(prev, next) => prev.node_id !== next.node_id}>
-              {({ getFieldValue }) => {
-                const currentNode = getFieldValue("node_id");
-                return (
-                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-                    {currentNode
-                      ? nodeImages.length
-                        ? `节点共 ${nodeImages.length} 个本地镜像;离线环境不会自动拉取,请选择已安装的。`
-                        : "未获取到节点镜像列表,可手动输入镜像名。"
-                      : "选择节点后自动加载该节点已安装的镜像。"}
-                  </Typography.Text>
-                );
-              }}
-            </Form.Item>
+            <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
+              {selectedNode ? `节点 ${selectedNode.name}${nodeImages.length ? ` · 共 ${nodeImages.length} 个本地镜像(离线环境不会自动拉取)` : " · 未获取到镜像列表,可手动输入"}` : "选择节点后自动加载该节点已安装的镜像。"}
+            </Typography.Text>
             <Flex gap={8}>
               <Form.Item name="host_port" label="宿主端口(留空自动分配)" style={{ width: 200 }}>
                 <InputNumber min={1} max={65535} style={{ width: "100%" }} placeholder="自动" />
@@ -548,15 +537,15 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
               <Form.Item name="container_port" label="容器端口" style={{ width: 160 }}>
                 <InputNumber min={1} max={65535} style={{ width: "100%" }} />
               </Form.Item>
+              <Form.Item name="health_timeout_s" label="健康超时(秒)" style={{ width: 140 }}>
+                <InputNumber min={1} max={3600} style={{ width: "100%" }} />
+              </Form.Item>
               <Form.Item name="restart_policy" label="重启策略" style={{ width: 160 }}>
                 <AntdSelect options={[
                   { value: "no", label: "no" },
                   { value: "on-failure", label: "on-failure" },
                   { value: "always", label: "always" },
                 ]} />
-              </Form.Item>
-              <Form.Item name="health_timeout_s" label="健康超时(秒)" style={{ width: 140 }}>
-                <InputNumber min={1} max={3600} style={{ width: "100%" }} />
               </Form.Item>
             </Flex>
             <Form.Item
@@ -566,24 +555,16 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             >
               <AntdInput placeholder="留空用镜像 ENTRYPOINT;或如 bash /entrypoint/entrypoint.sh" />
             </Form.Item>
+            <Form.Item
+              name="model_target_dir"
+              label="模型在容器内的目录(可空)"
+              tooltip="相对 /workspace(common_service_onnx)的目录;留空 = 工程默认规则 models/<自动tag>,om/onnx 文件会被放到该目录并命名 model.om/model.onnx"
+            >
+              <AntdInput placeholder="留空 = 默认 models/<tag>;可填如 models/crack_v3" />
+            </Form.Item>
             <Form.Item name="env_template" label="环境变量(每行 KEY=VALUE,如 SERVER_PORT/TZ/FTP_*)">
               <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT=20011\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
             </Form.Item>
-            <Flex gap={8}>
-              <Form.Item name="response_mode" label="响应模式" tooltip="callback=附录N 异步协议:picAnalyse 只回 ACK,结果由服务回调平台的 picAnalyseRetNotify 端点">
-                <AntdSelect style={{ width: 240 }} options={[
-                  { value: "sync", label: "同步(响应体即结果)" },
-                  { value: "callback", label: "附录N 回调(异步)" },
-                ]} />
-              </Form.Item>
-              <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
-                {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
-                  <Form.Item name="callback_timeout_s" label="回调等待超时(秒)">
-                    <InputNumber min={1} max={3600} style={{ width: "100%" }} />
-                  </Form.Item>
-                ) : null}
-              </Form.Item>
-            </Flex>
             {precheck && (
               <Alert
                 type={precheck.ok ? "success" : "error"}
@@ -595,9 +576,92 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
                 ) : undefined}
               />
             )}
+            <Space style={{ marginTop: 4 }}>
+              <AntdButton loading={precheckBusy} onClick={() => void runPrecheck()}>启动预检</AntdButton>
+              <AntdButton type="primary" onClick={() => setStep(1)}>下一步:调用与解析</AntdButton>
+            </Space>
+          </>
+        ) : (
+          <>
+            <Alert type="info" showIcon style={{ marginBottom: 12 }} title={<>占位符:{PLACEHOLDER_HELP.map(([token, desc]) => <AntdTag key={token} style={{ marginInlineEnd: 4 }}>{token} {desc}</AntdTag>)}</>} />
+            <Form.Item
+              name="url_template"
+              label="接口地址模板"
+              rules={[{ required: true, message: "请输入 URL 模板" }]}
+              extra="默认指向所选 Agent 节点与分配端口:{{host}} = 节点 IP,{{port}} = 分配的宿主端口"
+            >
+              <AntdInput placeholder="http://{{host}}:{{port}}/picAnalyse" />
+            </Form.Item>
+            <Form.Item name="body_template" label="请求体模板(JSON,占位符逐张替换;未匹配字段会被跳过)">
+              <AntdInput.TextArea rows={6} placeholder={'{\n  "requestId": "{{request_id}}",\n  "requestHostIp": "{{callback_host}}",\n  "requestHostPort": "{{callback_port}}",\n  "objectList": [{ "objectId": "{{object_id}}", "imageUrlList": ["{{image_url}}"] }]\n}'} />
+            </Form.Item>
+            <Flex gap={8} align="end">
+              <Form.Item
+                name="response_mode"
+                label="响应模式"
+                style={{ width: 260 }}
+                tooltip="同步 = 响应体即检测结果;异步 = 国网规约(附录N):picAnalyse 仅应答,结果由服务回调平台 picAnalyseRetNotify"
+              >
+                <AntdSelect options={[
+                  { value: "sync", label: "同步(响应体即结果)" },
+                  { value: "callback", label: "异步(国网规约)" },
+                ]} />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
+                {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
+                  <Form.Item name="callback_timeout_s" label="回调等待超时(秒)" style={{ width: 180 }}>
+                    <InputNumber min={1} max={3600} style={{ width: "100%" }} />
+                  </Form.Item>
+                ) : null}
+              </Form.Item>
+            </Flex>
+            <Form.Item label="服务返回样例(粘贴后点「解析对象树」,再点击树上的属性自动生成 JSONPath)">
+              <AntdInput.TextArea rows={4} value={sampleResponse} onChange={(event) => setSampleResponse(event.target.value)} />
+            </Form.Item>
+            <Space style={{ marginBottom: 8 }}>
+              <AntdButton onClick={() => {
+                try {
+                  setTreeData(JSON.parse(sampleResponse));
+                  setPickedPath("");
+                } catch {
+                  onError("样例 JSON 不合法,请检查。");
+                }
+              }}>解析对象树</AntdButton>
+              <AntdButton onClick={previewParsing}>解析预览</AntdButton>
+            </Space>
+            {treeData !== null && (
+              <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: 8, marginBottom: 12, maxHeight: 220, overflow: "auto" }}>
+                <JsonTreeView data={treeData} selectedPath={pickedPath} onSelect={setPickedPath} />
+              </div>
+            )}
+            {pickedPath && (
+              <Space wrap style={{ marginBottom: 12 }}>
+                <AntdTag color="blue">{pickedPath}</AntdTag>
+                <AntdButton size="small" onClick={() => applyPick("root")}>设为列表根</AntdButton>
+                <AntdButton size="small" onClick={() => applyPick("label")}>设为类别</AntdButton>
+                <AntdButton size="small" onClick={() => applyPick("score")}>设为分数</AntdButton>
+                <AntdButton size="small" onClick={() => applyPick("bbox")}>设为框</AntdButton>
+              </Space>
+            )}
+            <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>返回结果解析(JSONPath 绑定,可由对象树点选生成)</Typography.Text>
+            <Flex gap={8}>
+              <Form.Item name="root_path" style={{ flex: 1 }}><AntdInput addonBefore="列表根" /></Form.Item>
+              <Form.Item name="label_path" style={{ width: 150 }}><AntdInput addonBefore="类别" /></Form.Item>
+              <Form.Item name="score_path" style={{ width: 150 }}><AntdInput addonBefore="分数" /></Form.Item>
+            </Flex>
+            <Flex gap={8}>
+              <Form.Item name="bbox_path" style={{ flex: 1 }}><AntdInput addonBefore="框" /></Form.Item>
+              <Form.Item name="bbox_format" style={{ width: 200 }}>
+                <AntdSelect options={[
+                  { value: "xyxy", label: "xyxy(左上+右下)" },
+                  { value: "xywh_topleft", label: "xywh(左上+宽高)" },
+                  { value: "xywh_center", label: "xywh(中心+宽高)" },
+                ]} />
+              </Form.Item>
+            </Flex>
+            {parsedPreview && <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 140, overflow: "auto" }}>{parsedPreview}</pre>}
             <Space style={{ marginTop: 12 }}>
               <AntdButton onClick={() => setStep(0)}>上一步</AntdButton>
-              <AntdButton loading={precheckBusy} onClick={() => void runPrecheck()}>启动预检</AntdButton>
               <AntdButton type="primary" disabled={busy || !precheck?.ok} onClick={() => void submit()}>开始部署</AntdButton>
             </Space>
           </>
@@ -605,6 +669,62 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       </Form>
     </Modal>
   );
+}
+
+/** JSON 对象树:递归渲染样例响应,点击任意属性生成并选中其 JSONPath。 */
+function JsonTreeView({ data, selectedPath, onSelect, depth = 0 }: { data: unknown; selectedPath: string; onSelect: (path: string) => void; depth?: number }) {
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+
+  const toggle = (path: string) => {
+    setCollapsed((current) => {
+      const next = new Set(current);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+  };
+
+  const renderValue = (key: string, value: unknown, path: string, level: number) => {
+    const isObject = value !== null && typeof value === "object";
+    const summary = isObject
+      ? Array.isArray(value) ? `Array(${value.length})` : `Object(${Object.keys(value as Record<string, unknown>).length})`
+      : JSON.stringify(value);
+    const isSelected = selectedPath === path;
+    return (
+      <div key={key} style={{ paddingLeft: level * 14 }}>
+        <div
+          style={{
+            display: "flex", alignItems: "center", gap: 6, padding: "1px 4px", borderRadius: 4, cursor: "pointer",
+            background: isSelected ? "#e6f4ff" : undefined,
+            fontWeight: isSelected ? 600 : undefined,
+          }}
+          onClick={() => onSelect(path)}
+        >
+          {isObject && (
+            <span
+              onClick={(event) => { event.stopPropagation(); toggle(path); }}
+              style={{ cursor: "pointer", userSelect: "none", width: 14, color: "#2563eb" }}
+              aria-label={collapsed.has(path) ? "展开" : "折叠"}
+            >
+              {collapsed.has(path) ? "▸" : "▾"}
+            </span>
+          )}
+          {!isObject && <span style={{ width: 14 }} />}
+          <Typography.Text style={{ fontSize: 12 }} strong>{key}</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }} ellipsis>{summary}</Typography.Text>
+        </div>
+        {isObject && !collapsed.has(path) && level < 6 && (
+          <div>
+            {Array.isArray(value)
+              ? value.map((item, index) => renderValue(`[${index}]`, item, `${path}[${index}]`, level + 1))
+              : Object.entries(value as Record<string, unknown>).map(([childKey, child]) => renderValue(childKey, child, path === "$" ? `$.${childKey}` : `${path}.${childKey}`, level + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return <div>{renderValue("$", data, "$", 0)}</div>;
 }
 
 /** 与后端 jsonpath_query 对齐的本地路径解析($.a.b / [n] / [*] 子集)。 */

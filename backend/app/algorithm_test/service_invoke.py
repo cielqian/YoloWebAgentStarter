@@ -43,14 +43,17 @@ def build_call_context(
     deploy_config: dict,
     settings: Settings | None = None,
     normal_url: str = "",
+    port: int | None = None,
 ) -> dict[str, str]:
-    """组装一次调用的占位符上下文(含附录N 回调地址与判别基准图)。"""
+    """组装一次调用的占位符上下文(含服务端口、附录N 回调地址与判别基准图)。"""
 
     context = {
         "host": host,
         "request_id": uuid.uuid4().hex,
         "image_url": image.ftp_path or "",
     }
+    if port:
+        context["port"] = str(port)
     if normal_url:
         context["image_normal_url"] = normal_url
     # 附录N requestHostIp/requestHostPort:结果回调到平台的地址

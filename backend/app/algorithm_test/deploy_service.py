@@ -113,6 +113,7 @@ def _deploy_config_defaults(deploy_config: dict, model: ModelVersion, port: int)
     config.setdefault("container_name", "")
     config.setdefault("container_port", port)
     config.setdefault("start_cmd", "")
+    config.setdefault("model_target_dir", "")
     config.setdefault("health_timeout_s", 120)
     config.setdefault("restart_policy", "no")
     config.setdefault("gpu_device", None)
@@ -274,6 +275,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
                 iou_threshold=0.5,
                 sessions=1,
                 img_size=640,
+                model_rel_dir=str(config.get("model_target_dir") or ""),
             )
         update(status="starting")
 

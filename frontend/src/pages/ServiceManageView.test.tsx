@@ -118,16 +118,39 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(apiMocks.stopAlgorithmService).toHaveBeenCalledWith("asvc-1");
   });
 
-  it("新增向导:打开后展示两步与占位符说明", async () => {
+  it("新增向导:第一步节点与容器,第二步调用与解析(占位符与对象树)", async () => {
     render();
     await act(async () => {});
     clickByText("新增服务");
     await act(async () => {});
-    const text = document.body.textContent ?? "";
-    expect(text).toContain("调用与解析");
-    expect(text).toContain("节点配置");
-    expect(text).toContain("{{image_url}}");
-    expect(text).toContain("返回结果解析");
+    const step1 = document.body.textContent ?? "";
+    expect(step1).toContain("节点与容器配置");
+    expect(step1).toContain("调用与解析");
+    expect(step1).toContain("模型在容器内的目录");
+    expect(step1).toContain("基础运行镜像");
+    // 进入第二步:占位符 + 对象树
+    clickByText("下一步:调用与解析");
+    await act(async () => {});
+    const step2 = document.body.textContent ?? "";
+    expect(step2).toContain("{{image_url}}");
+    expect(step2).toContain("{{port}}");
+    expect(step2).toContain("解析对象树");
+    expect(step2).toContain("响应模式");
+    expect(step2).toContain("同步(响应体即结果)");
+    // 点「解析对象树」后出现树并可点选
+    clickByText("解析对象树");
+    await act(async () => {});
+    const tree = document.body.textContent ?? "";
+    expect(tree).toContain("detections");
+    expect(tree).toContain("label");
+    // 点击 label 叶子 → 出现填充操作(定位 strong 文本为 label 的元素,点击其可点击行)
+    const strongNode = Array.from(document.body.querySelectorAll("strong")).find((item) => item.textContent?.trim() === "label");
+    expect(strongNode).toBeTruthy();
+    const clickRow = (strongNode as HTMLElement).closest("div");
+    expect(clickRow).toBeTruthy();
+    act(() => { (clickRow as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    expect(document.body.textContent).toContain("设为类别");
   });
 
   it("打开日志抽屉", async () => {

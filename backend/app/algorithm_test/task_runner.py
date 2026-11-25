@@ -176,6 +176,7 @@ def create_task(
             "parse_config": service.parse_config,
             "deploy_config": service.deploy_config,
             "host": service.host,
+            "port": service.port,
             "model_id": service.model_id,
             "model_name": model.name if model else "",
             "model_version": model.version if model else "",
@@ -363,6 +364,7 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
                 deploy_config=deploy_config,
                 settings=settings,
                 normal_url=normal_url,
+                port=snapshot.get("port"),
             )
             callback_event = None
             request_id = context.get("request_id") or ""
