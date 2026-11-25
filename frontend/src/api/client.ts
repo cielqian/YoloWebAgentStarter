@@ -69,6 +69,9 @@ import type {
   TestRecordSummary,
   TestRecordDetail,
   TestRecordImage,
+  ReviewImageDetail,
+  ReviewMark,
+  RecordCompareResult,
 } from "../types";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -481,6 +484,14 @@ export const api = {
   getTestRecord: (recordId: string) => request<TestRecordDetail>(`/api/algorithm-test/records/${recordId}`),
   getTestRecordImages: (recordId: string, offset = 0, limit = 50) =>
     request<{ items: TestRecordImage[]; total: number; offset: number }>(`/api/algorithm-test/records/${recordId}/images?offset=${offset}&limit=${limit}`),
+  getReviewImageDetail: (recordId: string, imageResultId: string) =>
+    request<ReviewImageDetail>(`/api/algorithm-test/records/${recordId}/images/${imageResultId}/detail`),
+  submitReviewMarks: (recordId: string, marks: Array<{ image_result_id: string; target: "prediction" | "match"; target_index: number; mark: string; note?: string }>) =>
+    request<{ accepted: number }>(`/api/algorithm-test/records/${recordId}/reviews`, json({ marks })),
+  finishReview: (recordId: string) =>
+    request<{ id: string; metrics_reviewed: unknown }>(`/api/algorithm-test/records/${recordId}/finish-review`, json({})),
+  compareRecords: (recordA: string, recordB: string) =>
+    request<RecordCompareResult>("/api/algorithm-test/records/compare", json({ record_a: recordA, record_b: recordB })),
   listWeights: () => request<{ items: BaseWeight[] }>("/api/weights"),
   uploadWeight: async (file: File, onProgress?: (progress: UploadProgress) => void) => {
     const form = new FormData();

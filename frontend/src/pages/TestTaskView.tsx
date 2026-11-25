@@ -10,6 +10,7 @@ import {
   InputNumber,
   Modal,
   Progress,
+  Segmented,
   Select as AntdSelect,
   Space,
   Statistic,
@@ -19,9 +20,19 @@ import {
   Typography,
   type TableProps,
 } from "antd";
-import { api } from "../api/client";
+import { api, apiUrl } from "../api/client";
 import { Toast } from "../components/Toast";
-import type { AlgorithmService, TestDataset, TestRecordDetail, TestRecordImage, TestRecordSummary, TestTask } from "../types";
+import type {
+  AlgorithmService,
+  RecordCompareResult,
+  ReviewImageDetail,
+  ReviewMarkValue,
+  TestDataset,
+  TestRecordDetail,
+  TestRecordImage,
+  TestRecordSummary,
+  TestTask,
+} from "../types";
 
 const TASK_STATUS: Record<string, { color: string; label: string }> = {
   queued: { color: "default", label: "排队中" },
@@ -45,6 +56,9 @@ export function TestTaskView() {
   const [notice, setNotice] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [recordDetail, setRecordDetail] = useState<TestRecordDetail | null>(null);
+  const [reviewTarget, setReviewTarget] = useState<{ recordId: string; detail: ReviewImageDetail } | null>(null);
+  const [compareResult, setCompareResult] = useState<RecordCompareResult | null>(null);
+  const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [form] = Form.useForm();
 
   const run = useCallback(async (action: () => Promise<void>) => {
@@ -96,6 +110,23 @@ export function TestTaskView() {
 
   const openRecord = async (record: TestRecordSummary) => {
     await run(async () => setRecordDetail(await api.getTestRecord(record.id)));
+  };
+
+  const openReview = async (recordId: string, imageResultId: string) => {
+    await run(async () => setReviewTarget({ recordId, detail: await api.getReviewImageDetail(recordId, imageResultId) }));
+  };
+
+  const runCompare = async () => {
+    if (selectedRecordIds.length !== 2) return;
+    await run(async () => setCompareResult(await api.compareRecords(selectedRecordIds[0], selectedRecordIds[1])));
+  };
+
+  const finishReview = async (recordId: string) => {
+    await run(async () => {
+      await api.finishReview(recordId);
+      setRecordDetail(await api.getTestRecord(recordId));
+      setNotice("复核完成,已生成复核口径指标。");
+    });
   };
 
   const serviceById = (id: string) => services.find((item) => item.id === id);
@@ -177,7 +208,24 @@ export function TestTaskView() {
             </>
           ) },
           { key: "records", label: `记录 (${records.length})`, children: (
-            <Table<TestRecordSummary> rowKey="id" columns={recordColumns} dataSource={records} pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }} locale={{ emptyText: "还没有测试记录" }} />
+            <>
+              <div style={{ marginBottom: 12, display: "flex", justifyContent: "space-between" }}>
+                <Typography.Text type="secondary">勾选 2 条记录可做回归对比(同任务类型)。</Typography.Text>
+                <AntdButton disabled={selectedRecordIds.length !== 2 || busy} onClick={() => void runCompare()}>对比选中 ({selectedRecordIds.length}/2)</AntdButton>
+              </div>
+              <Table<TestRecordSummary>
+                rowKey="id"
+                columns={recordColumns}
+                dataSource={records}
+                pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+                locale={{ emptyText: "还没有测试记录" }}
+                rowSelection={{
+                  selectedRowKeys: selectedRecordIds,
+                  onChange: (keys) => setSelectedRecordIds((keys as string[]).slice(0, 2)),
+                  getCheckboxProps: () => ({}),
+                }}
+              />
+            </>
           ) },
         ]}
       />
@@ -219,16 +267,41 @@ export function TestTaskView() {
       </Modal>
 
       <Drawer title={`测试记录 · ${recordDetail?.model_name ?? ""} ${recordDetail?.model_version ?? ""}`} open={Boolean(recordDetail)} onClose={() => setRecordDetail(null)} width={760}>
-        {recordDetail && <RecordDetail record={recordDetail} />}
+        {recordDetail && (
+          <RecordDetail
+            record={recordDetail}
+            onOpenReview={(imageResultId) => void openReview(recordDetail.id, imageResultId)}
+            onFinishReview={() => void finishReview(recordDetail.id)}
+            busy={busy}
+          />
+        )}
       </Drawer>
+
+      {reviewTarget && (
+        <ReviewModal
+          recordId={reviewTarget.recordId}
+          detail={reviewTarget.detail}
+          busy={busy}
+          onClose={() => setReviewTarget(null)}
+          onSubmitted={async (marks) => {
+            setReviewTarget((current) => (current ? { ...current, detail: { ...current.detail, review_marks: marks } } : current));
+            setNotice("复核标记已保存,全部复核后点「完成复核」生成复核口径。");
+          }}
+        />
+      )}
+
+      {compareResult && (
+        <CompareModal result={compareResult} onClose={() => setCompareResult(null)} />
+      )}
     </main>
   );
 }
 
-function RecordDetail({ record }: { record: TestRecordDetail }) {
+function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: TestRecordDetail; onOpenReview: (imageResultId: string) => void; onFinishReview: () => void; busy: boolean }) {
   const [images, setImages] = useState<TestRecordImage[]>([]);
-  const metrics = record.metrics_auto || {};
+  const [scope, setScope] = useState<"auto" | "reviewed">("auto");
   const latency = record.latency_stats;
+  const metrics = (scope === "reviewed" && record.metrics_reviewed ? record.metrics_reviewed : record.metrics_auto) || {};
   const overall = metrics.overall;
 
   useEffect(() => {
@@ -237,6 +310,18 @@ function RecordDetail({ record }: { record: TestRecordDetail }) {
 
   return (
     <div>
+      <Flex justify="space-between" align="center" style={{ marginBottom: 12 }}>
+        <Segmented
+          value={record.metrics_reviewed ? scope : "auto"}
+          onChange={(value) => setScope(value as "auto" | "reviewed")}
+          disabled={!record.metrics_reviewed}
+          options={[
+            { value: "auto", label: "自动口径" },
+            { value: "reviewed", label: record.metrics_reviewed ? "复核口径" : "复核口径(未复核)" },
+          ]}
+        />
+        <AntdButton type="primary" size="small" disabled={busy} onClick={onFinishReview}>完成复核</AntdButton>
+      </Flex>
       {record.error_message && <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={record.error_message} />}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Flex wrap gap={24}>
@@ -328,9 +413,196 @@ function RecordDetail({ record }: { record: TestRecordDetail }) {
                 {item.predictions.map((pred) => `${pred.label} ${pred.score.toFixed(2)}`).join(" · ") || "—"}
               </Typography.Text>
             ) },
+            { title: "复核", key: "review", width: 110, render: (_, item: TestRecordImage) => item.status === "ok" ? (
+              <Space size={4}>
+                {item.reviewed && <AntdTag color="blue">已复核</AntdTag>}
+                <AntdButton type="link" size="small" onClick={() => onOpenReview(item.id)}>复核</AntdButton>
+              </Space>
+            ) : null },
           ]}
         />
       </Card>
     </div>
+  );
+}
+
+/** 单图复核:图片 + 预测(蓝)/预期(彩)叠加,逐个预测/GT 打标。 */
+function ReviewModal({ recordId, detail, busy, onClose, onSubmitted }: {
+  recordId: string;
+  detail: ReviewImageDetail;
+  busy: boolean;
+  onClose: () => void;
+  onSubmitted: (marks: ReviewImageDetail["review_marks"]) => Promise<void>;
+}) {
+  const [localMarks, setLocalMarks] = useState<ReviewImageDetail["review_marks"]>(detail.review_marks);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  useEffect(() => { setLocalMarks(detail.review_marks); }, [detail]);
+
+  const markOf = (target: "prediction" | "match", index: number) =>
+    localMarks.find((item) => item.target === target && item.target_index === index)?.mark;
+
+  const setMark = (target: "prediction" | "match", index: number, mark: ReviewMarkValue | null) => {
+    setLocalMarks((current) => {
+      const rest = current.filter((item) => !(item.target === target && item.target_index === index));
+      return mark ? [...rest, { target, target_index: index, mark }] : rest;
+    });
+  };
+
+  const submit = async () => {
+    setSaving(true);
+    setError("");
+    try {
+      await api.submitReviewMarks(
+        recordId,
+        localMarks.map((item) => ({ image_result_id: detail.id, ...item })),
+      );
+      await onSubmitted(localMarks);
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "保存失败");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const width = detail.width || 400;
+  const height = detail.height || 300;
+
+  const renderBox = (key: string, bbox: number[], color: string, label: string, dashed = false) => (
+    <div
+      key={key}
+      style={{
+        position: "absolute",
+        left: `${(bbox[0] / width) * 100}%`,
+        top: `${(bbox[1] / height) * 100}%`,
+        width: `${(bbox[2] / width) * 100}%`,
+        height: `${(bbox[3] / height) * 100}%`,
+        border: `2px ${dashed ? "dashed" : "solid"} ${color}`,
+        borderRadius: 2,
+        pointerEvents: "none",
+      }}
+    >
+      <span style={{ position: "absolute", top: -18, left: 0, background: color, color: "#fff", fontSize: 10, padding: "0 4px", borderRadius: 2, whiteSpace: "nowrap" }}>{label}</span>
+    </div>
+  );
+
+  return (
+    <Modal
+      title={`结果复核 · ${detail.test_image_id.slice(-8)}`}
+      open
+      onCancel={onClose}
+      width={860}
+      footer={
+        <Space>
+          {error && <Typography.Text type="danger">{error}</Typography.Text>}
+          <AntdButton onClick={onClose}>关闭</AntdButton>
+          <AntdButton type="primary" loading={saving || busy} onClick={() => void submit()}>保存复核标记</AntdButton>
+        </Space>
+      }
+    >
+      <div style={{ position: "relative", display: "inline-block", maxWidth: "100%", border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden" }}>
+        <img src={apiUrl(detail.image_url ?? "")} alt="" style={{ maxWidth: "100%", display: "block" }} />
+        {detail.predictions.map((prediction, index) => prediction.bbox
+          ? renderBox(`p-${index}`, prediction.bbox, "#2563eb", `#${index} ${prediction.label} ${prediction.score.toFixed(2)}`)
+          : null)}
+        {detail.ground_truth.map((truth) => truth.bbox
+          ? renderBox(`g-${truth.index}`, truth.bbox, truth.color || "#16a34a", `GT ${truth.label}`, true)
+          : null)}
+      </div>
+      <Typography.Text type="secondary" style={{ fontSize: 12 }}>蓝框=算法预测 · 彩色虚框=预期标注;对预测打标会影响复核口径指标。</Typography.Text>
+      <div style={{ marginTop: 12 }}>
+        <Typography.Text strong>预测</Typography.Text>
+        {detail.predictions.length === 0 && <Typography.Text type="secondary"> 无预测。</Typography.Text>}
+        {detail.predictions.map((prediction, index) => {
+          const current = markOf("prediction", index);
+          return (
+            <div key={index} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+              <Typography.Text style={{ minWidth: 180 }}>#{index} {prediction.label} · {prediction.score.toFixed(2)}</Typography.Text>
+              <Segmented
+                size="small"
+                value={current ?? ""}
+                onChange={(value) => setMark("prediction", index, (value || null) as ReviewMarkValue | null)}
+                options={[
+                  { value: "confirm_tp", label: "确认TP" },
+                  { value: "confirm_fp", label: "误检FP" },
+                  { value: "ignore", label: "忽略" },
+                ]}
+              />
+            </div>
+          );
+        })}
+      </div>
+      <div style={{ marginTop: 12 }}>
+        <Typography.Text strong>预期标注(漏检确认 / GT 画错忽略)</Typography.Text>
+        {detail.ground_truth.map((truth) => {
+          const current = markOf("match", truth.index);
+          return (
+            <div key={truth.index} style={{ display: "flex", alignItems: "center", gap: 8, padding: "4px 0" }}>
+              <Typography.Text style={{ minWidth: 180 }}>GT {truth.label}{truth.difficult ? "(难例)" : ""}</Typography.Text>
+              <Segmented
+                size="small"
+                value={current ?? ""}
+                onChange={(value) => setMark("match", truth.index, (value || null) as ReviewMarkValue | null)}
+                options={[
+                  { value: "missed_confirm", label: "确认漏检" },
+                  { value: "ignore", label: "GT 画错,忽略" },
+                ]}
+              />
+            </div>
+          );
+        })}
+      </div>
+    </Modal>
+  );
+}
+
+/** 回归对比:指标 delta + 错误样本三组(回归/修复/仍错)。 */
+function CompareModal({ result, onClose }: { result: RecordCompareResult; onClose: () => void }) {
+  const metricRows: Array<{ key: string; label: string; a: number | null; b: number | null; delta: number | null }> = [
+    { key: "map50", label: "mAP50", a: result.record_a.map50, b: result.record_b.map50, delta: result.deltas.map50 },
+    { key: "map50_95", label: "mAP50-95", a: result.record_a.map50_95, b: result.record_b.map50_95, delta: result.deltas.map50_95 },
+    { key: "precision", label: "精确率", a: result.record_a.precision, b: result.record_b.precision, delta: result.deltas.precision },
+    { key: "recall", label: "召回率", a: result.record_a.recall, b: result.record_b.recall, delta: result.deltas.recall },
+    { key: "f1", label: "F1", a: result.record_a.f1, b: result.record_b.f1, delta: result.deltas.f1 },
+    { key: "p95", label: "P95 延迟(ms)", a: result.record_a.p95_latency_ms, b: result.record_b.p95_latency_ms, delta: result.deltas.p95_latency_ms },
+  ];
+  return (
+    <Modal title="回归对比" open onCancel={onClose} footer={null} width={760}>
+      <Typography.Text type="secondary">
+        A:{result.record_a.model_name} {result.record_a.model_version}({result.record_a.test_dataset_name}) → B:{result.record_b.model_name} {result.record_b.model_version}({result.record_b.test_dataset_name}) · 口径:{result.metrics_source === "reviewed" ? "人工复核" : "自动"}
+      </Typography.Text>
+      <Table
+        size="small"
+        style={{ marginTop: 12 }}
+        rowKey="key"
+        pagination={false}
+        dataSource={metricRows}
+        columns={[
+          { title: "指标", dataIndex: "label", key: "label" },
+          { title: "A", key: "a", width: 100, render: (_, row) => row.a != null ? row.a.toFixed(3) : "—" },
+          { title: "B", key: "b", width: 100, render: (_, row) => row.b != null ? row.b.toFixed(3) : "—" },
+          { title: "Δ(B-A)", key: "delta", width: 120, render: (_, row) => row.delta == null ? "—" : (
+            <Typography.Text type={row.key === "p95" ? (row.delta > 0 ? "danger" : "success") : row.delta >= 0 ? "success" : "danger"}>
+              {row.delta > 0 ? "+" : ""}{row.delta.toFixed(3)}
+            </Typography.Text>
+          ) },
+        ]}
+      />
+      <Space direction="vertical" style={{ marginTop: 12, width: "100%" }} size={8}>
+        {([
+          ["新增错误(回归)", result.error_diff.regressed, "red"],
+          ["已修复", result.error_diff.fixed, "green"],
+          ["仍然错误", result.error_diff.persistent, "orange"],
+        ] as const).map(([label, list, color]) => (
+          <div key={label}>
+            <AntdTag color={color}>{label} {list.length}</AntdTag>
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {list.slice(0, 8).join("、")}{list.length > 8 ? ` … 共 ${list.length}` : ""}
+            </Typography.Text>
+          </div>
+        ))}
+      </Space>
+    </Modal>
   );
 }

@@ -626,6 +626,8 @@ export interface TestRecordSummary {
 }
 
 export interface TestRecordDetail extends TestRecordSummary {
+  /** 人工复核口径(未复核时为 null);结构同 metrics_auto。 */
+  metrics_reviewed: TestRecordDetail["metrics_auto"] | null;
   metrics_auto: {
     iou_basis?: string | null;
     overall?: {
@@ -663,6 +665,49 @@ export interface TestRecordImage {
   error: string | null;
   latency_ms: number | null;
   predictions: Array<{ label: string; score: number; bbox: number[] | null; polygon: [number, number][] | null }>;
+  reviewed?: boolean;
+  review_marks?: ReviewMark[];
+}
+
+export type ReviewMarkValue = "confirm_tp" | "confirm_fp" | "ignore" | "missed_confirm";
+
+export interface ReviewMark {
+  target: "prediction" | "match";
+  target_index: number;
+  mark: ReviewMarkValue;
+  note?: string | null;
+}
+
+export interface ReviewGroundTruth {
+  index: number;
+  label: string;
+  color: string;
+  type: string;
+  bbox: number[] | null;
+  polygon: [number, number][] | null;
+  difficult: boolean;
+}
+
+export interface ReviewImageDetail {
+  id: string;
+  test_image_id: string;
+  image_url: string | null;
+  width: number | null;
+  height: number | null;
+  status: string;
+  latency_ms: number | null;
+  predictions: Array<{ label: string; score: number; bbox: number[] | null; polygon: [number, number][] | null }>;
+  reviewed: boolean;
+  review_marks: ReviewMark[];
+  ground_truth: ReviewGroundTruth[];
+}
+
+export interface RecordCompareResult {
+  record_a: { id: string; model_name: string; model_version: string; test_dataset_name: string; map50: number | null; map50_95: number | null; precision: number | null; recall: number | null; f1: number | null; top1_accuracy: number | null; p95_latency_ms: number | null };
+  record_b: RecordCompareResult["record_a"];
+  deltas: Record<string, number | null>;
+  error_diff: { regressed: string[]; fixed: string[]; persistent: string[] };
+  metrics_source: string;
 }
 
 export type TrainingStatus = "pending" | "dispatching" | "running" | "completed" | "failed" | "stopped";

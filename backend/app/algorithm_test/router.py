@@ -41,6 +41,7 @@ from app.algorithm_test.schemas import (
     TestUploadResponse,
 )
 from app.algorithm_test import task_runner
+from app.algorithm_test import review as test_review
 from app.core.models import AlgorithmTestRecord, AlgorithmTestTask
 
 router = APIRouter(prefix="/algorithm-test", tags=["algorithm-test"])
@@ -476,6 +477,7 @@ def get_record(record_id: str, session: Session = Depends(get_session)):
         "test_dataset_version": record.test_dataset_version,
         "params": record.params,
         "metrics_auto": record.metrics_auto,
+        "metrics_reviewed": record.metrics_reviewed,
         "latency_stats": record.latency_stats,
         "error_message": record.error_message,
         "created_at": record.created_at,
@@ -489,6 +491,11 @@ def get_record_images(record_id: str, offset: int = Query(default=0, ge=0), limi
     record = session.get(AlgorithmTestRecord, record_id)
     if record is None:
         raise NotFoundError("algorithm_test_record_not_found", "Test record was not found.")
+    marks_by_result: dict[str, list[dict]] = {}
+    for mark in test_review.list_review_marks(session, record_id):
+        marks_by_result.setdefault(mark.image_result_id, []).append({
+            "target": mark.target, "target_index": mark.target_index, "mark": mark.mark, "note": mark.note,
+        })
     query = select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id).order_by(AlgorithmTestImageResult.created_at)
     items = list(session.scalars(query.offset(offset).limit(limit)))
     total = session.scalar(select(func.count()).select_from(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id)) or 0
@@ -501,9 +508,95 @@ def get_record_images(record_id: str, offset: int = Query(default=0, ge=0), limi
             "error": item.error,
             "latency_ms": item.latency_ms,
             "predictions": item.predictions,
+            "reviewed": item.reviewed,
+            "review_marks": marks_by_result.get(item.id, []),
         }
         for item in items
     ], "total": total, "offset": offset}
+
+
+@router.get("/records/{record_id}/images/{image_result_id}/detail")
+def get_record_image_detail(record_id: str, image_result_id: str, session: Session = Depends(get_session)):
+    """复核模式数据源:每图结果 + 该图预期标注(按 sort_order,与 match 下标对齐)。"""
+
+    from app.core.models import AlgorithmTestImageResult as ResultModel
+    from app.core.models import TestAnnotation, TestClassLabel, TestImage as TestImageModel
+
+    test_review.get_record(session, record_id)
+    result = session.get(ResultModel, image_result_id)
+    if result is None or result.record_id != record_id:
+        raise NotFoundError("algorithm_test_record_image_not_found", "Image result was not found in this record.")
+    image = session.get(TestImageModel, result.test_image_id)
+    annotations = list(
+        session.scalars(
+            select(TestAnnotation)
+            .where(TestAnnotation.test_image_id == result.test_image_id)
+            .order_by(TestAnnotation.sort_order, TestAnnotation.created_at, TestAnnotation.id)
+        )
+    )
+    dataset_id = image.test_dataset_id if image else (annotations[0].test_dataset_id if annotations else None)
+    class_labels = {
+        item.id: {"name": item.name, "color": item.color}
+        for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == dataset_id))
+    } if dataset_id else {}
+    return {
+        "id": result.id,
+        "test_image_id": result.test_image_id,
+        "image_url": api_image_url(image.id) if image else None,
+        "width": image.width if image else None,
+        "height": image.height if image else None,
+        "status": result.status,
+        "latency_ms": result.latency_ms,
+        "predictions": result.predictions,
+        "reviewed": result.reviewed,
+        "review_marks": [
+            {"target": mark.target, "target_index": mark.target_index, "mark": mark.mark, "note": mark.note}
+            for mark in test_review.list_review_marks(session, record_id)
+            if mark.image_result_id == result.id
+        ],
+        "ground_truth": [
+            {
+                "index": index,
+                "label": class_labels.get(annotation.test_class_id, {}).get("name", ""),
+                "color": class_labels.get(annotation.test_class_id, {}).get("color", "#22c55e"),
+                "type": annotation.type,
+                "bbox": [annotation.x, annotation.y, annotation.width, annotation.height] if annotation.x is not None else None,
+                "polygon": annotation.polygon,
+                "difficult": annotation.difficult,
+            }
+            for index, annotation in enumerate(annotations)
+        ],
+    }
+
+
+def api_image_url(image_id: str) -> str:
+    return f"/api/algorithm-test/images/{image_id}/file"
+
+
+@router.post("/records/{record_id}/reviews")
+def submit_reviews(record_id: str, payload: dict, session: Session = Depends(get_session)):
+    """批量提交复核标记;同目标重复提交以最后一次为准。"""
+
+    marks = payload.get("marks") if isinstance(payload, dict) else None
+    if not isinstance(marks, list):
+        raise ValidationError("review_marks_invalid", "body.marks 必须是数组。")
+    count = test_review.submit_review_marks(session, record_id, marks)
+    return {"accepted": count}
+
+
+@router.post("/records/{record_id}/finish-review")
+def finish_review(record_id: str, session: Session = Depends(get_session)):
+    record = test_review.finish_review(session, record_id)
+    return {"id": record.id, "metrics_reviewed": record.metrics_reviewed}
+
+
+@router.post("/records/compare")
+def compare_records(payload: dict, session: Session = Depends(get_session)):
+    record_a = str((payload or {}).get("record_a") or "")
+    record_b = str((payload or {}).get("record_b") or "")
+    if not record_a or not record_b:
+        raise ValidationError("compare_records_required", "record_a 与 record_b 必填。")
+    return test_review.compare_records(session, record_a, record_b)
 
 
 # ---------------------------------------------------------------------------

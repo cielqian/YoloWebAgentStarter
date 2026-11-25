@@ -68,9 +68,13 @@ const apiMocks = vi.hoisted(() => ({
   rerunTestTask: vi.fn(),
   getTestRecord: vi.fn(),
   getTestRecordImages: vi.fn(),
+  getReviewImageDetail: vi.fn(),
+  submitReviewMarks: vi.fn(),
+  finishReview: vi.fn(),
+  compareRecords: vi.fn(),
 }));
 
-vi.mock("../api/client", () => ({ api: apiMocks }));
+vi.mock("../api/client", () => ({ api: apiMocks, apiUrl: (path: string) => path }));
 
 let container: HTMLElement | null = null;
 let root: Root | null = null;
@@ -98,7 +102,7 @@ beforeEach(() => {
     error_message: null,
   });
   apiMocks.getTestRecordImages.mockResolvedValue({ items: [
-    { id: "air-1", test_image_id: "timg-0001", status: "ok", http_status: 200, error: null, latency_ms: 18.1, predictions: [{ label: "裂缝", score: 0.92, bbox: [10, 10, 40, 40], polygon: null }] },
+    { id: "air-1", test_image_id: "timg-0001", status: "ok", http_status: 200, error: null, latency_ms: 18.1, predictions: [{ label: "裂缝", score: 0.92, bbox: [10, 10, 40, 40], polygon: null }], reviewed: false, review_marks: [] },
   ], total: 1, offset: 0 });
 });
 
@@ -118,6 +122,12 @@ function render() {
 
 const clickByText = (text: string, scope: ParentNode = document.body) => {
   const target = Array.from(scope.querySelectorAll("button")).find((item) => (item.textContent ?? "").replace(/\s+/g, "").includes(text.replace(/\s+/g, "")));
+  if (!target) throw new Error(`button "${text}" not found`);
+  act(() => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+};
+
+const clickExact = (text: string, scope: ParentNode = document.body) => {
+  const target = Array.from(scope.querySelectorAll("button")).find((item) => (item.textContent ?? "").replace(/\s+/g, "") === text.replace(/\s+/g, ""));
   if (!target) throw new Error(`button "${text}" not found`);
   act(() => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
@@ -190,5 +200,68 @@ describe("TestTaskView 测试任务", () => {
     clickByText("创建并运行", document.body);
     await act(async () => {});
     expect(apiMocks.createTestTask).toHaveBeenCalledWith(expect.objectContaining({ name: "新回归", confidence: 0.25, iou: 0.5, warmup_discard: 3 }));
+  });
+
+  it("详情抽屉:复核入口与口径切换", async () => {
+    render();
+    await act(async () => {});
+    const recordTab = Array.from(container!.querySelectorAll('[role="tab"]')).find((item) => (item.textContent ?? "").includes("记录"));
+    act(() => { recordTab!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    clickByText("详情", container!);
+    await act(async () => {});
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("完成复核");
+    expect(text).toContain("自动口径");
+    expect(text).toContain("复核口径(未复核)");
+
+    apiMocks.getReviewImageDetail.mockResolvedValue({
+      id: "air-1", test_image_id: "timg-0001", image_url: "/api/algorithm-test/images/timg-0001/file",
+      width: 100, height: 100, status: "ok", latency_ms: 18.1,
+      predictions: [{ label: "裂缝", score: 0.92, bbox: [10, 10, 40, 40], polygon: null }],
+      reviewed: false, review_marks: [],
+      ground_truth: [{ index: 0, label: "裂缝", color: "#22c55e", type: "bbox", bbox: [10, 10, 40, 40], polygon: null, difficult: false }],
+    });
+    clickExact("复核", document.body);
+    await act(async () => {});
+    expect(apiMocks.getReviewImageDetail).toHaveBeenCalledWith("arec-1", "air-1");
+    const reviewText = document.body.textContent ?? "";
+    expect(reviewText).toContain("结果复核");
+    expect(reviewText).toContain("确认TP");
+    expect(reviewText).toContain("确认漏检");
+  });
+
+  it("勾选两条记录对比", async () => {
+    apiMocks.listTestRecords.mockResolvedValue([record, { ...record, id: "arec-2", model_version: "v4" }]);
+    apiMocks.compareRecords.mockResolvedValue({
+      record_a: { id: "arec-1", model_name: "yolo11n-crack", model_version: "v3", test_dataset_name: "塔筒裂缝-测试集", map50: 0.8, map50_95: 0.6, precision: 0.9, recall: 0.9, f1: 0.9, top1_accuracy: null, p95_latency_ms: 28 },
+      record_b: { id: "arec-2", model_name: "yolo11n-crack", model_version: "v4", test_dataset_name: "塔筒裂缝-测试集", map50: 0.85, map50_95: 0.63, precision: 0.92, recall: 0.91, f1: 0.915, top1_accuracy: null, p95_latency_ms: 25 },
+      deltas: { map50: 0.05, map50_95: 0.03, precision: 0.02, recall: 0.01, f1: 0.015, p95_latency_ms: -3 },
+      error_diff: { regressed: ["tower_0142.jpg"], fixed: ["tower_0087.jpg"], persistent: ["tower_0219.jpg"] },
+      metrics_source: "auto",
+    });
+    render();
+    await act(async () => {});
+    const recordTab = Array.from(container!.querySelectorAll('[role="tab"]')).find((item) => (item.textContent ?? "").includes("记录"));
+    act(() => { recordTab!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    const clickRowCheckbox = (row: number) => {
+      const inputs = Array.from(container!.querySelectorAll("input[type='checkbox']")) as HTMLInputElement[];
+      // 第一个是表头全选框,行复选框从 1 开始;jsdom 原生 click 会翻转 checked 并派发事件
+      const input = inputs[row + 1];
+      act(() => { input.click(); });
+    };
+    clickRowCheckbox(0);
+    await act(async () => {});
+    clickRowCheckbox(1);
+    await act(async () => {});
+    clickByText("对比选中 (2/2)", container!);
+    await act(async () => {});
+    expect(apiMocks.compareRecords).toHaveBeenCalledWith("arec-1", "arec-2");
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("回归对比");
+    expect(text).toContain("新增错误(回归) 1");
+    expect(text).toContain("已修复 1");
+    expect(text).toContain("仍然错误 1");
   });
 });
