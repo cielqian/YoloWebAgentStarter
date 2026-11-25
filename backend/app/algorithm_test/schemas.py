@@ -283,6 +283,52 @@ class ParsedDetection(BaseModel):
     polygon: list[list[float]] | None = None
 
 
+class TestTaskCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    service_id: str = Field(min_length=1)
+    test_dataset_id: str = Field(min_length=1)
+    confidence: float = Field(default=0.25, ge=0, le=1)
+    iou: float = Field(default=0.5, ge=0, le=1)
+    warmup_discard: int = Field(default=3, ge=0, le=100)
+
+
+class TestTaskResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    name: str
+    service_id: str
+    test_dataset_id: str
+    status: str
+    progress: float
+    params: dict
+    snapshot: dict
+    error_message: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+
+
+class TestRecordSummaryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: str
+    task_id: str
+    service_id: str
+    model_id: str
+    model_name: str
+    model_version: str
+    test_dataset_id: str
+    test_dataset_name: str
+    test_dataset_version: str
+    params: dict
+    map50: float | None = None
+    map50_95: float | None = None
+    top1_accuracy: float | None = None
+    p95_latency_ms: float | None = None
+    created_at: datetime
+
+
 class ServiceValidateResponse(BaseModel):
     request_url: str
     request_body: dict

@@ -65,6 +65,10 @@ import type {
   ServicePrecheckResult,
   ServiceValidateResult,
   DeployNode,
+  TestTask,
+  TestRecordSummary,
+  TestRecordDetail,
+  TestRecordImage,
 } from "../types";
 
 const API_BASE = (import.meta.env.VITE_API_BASE ?? "http://127.0.0.1:8000").replace(/\/$/, "");
@@ -467,6 +471,16 @@ export const api = {
   validateAlgorithmService: (serviceId: string, payload: { test_dataset_id: string; image_id: string; confidence?: number; iou?: number }) =>
     request<ServiceValidateResult>(`/api/algorithm-test/services/${serviceId}/validate`, json(payload)),
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
+  createTestTask: (payload: { name: string; service_id: string; test_dataset_id: string; confidence: number; iou: number; warmup_discard?: number }) =>
+    request<TestTask>("/api/algorithm-test/tasks", json(payload)),
+  listTestTasks: (status?: string) => request<TestTask[]>(`/api/algorithm-test/tasks${status ? `?status=${status}` : ""}`),
+  getTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}`),
+  cancelTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}/cancel`, json({})),
+  rerunTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}/rerun`, json({})),
+  listTestRecords: () => request<TestRecordSummary[]>("/api/algorithm-test/records"),
+  getTestRecord: (recordId: string) => request<TestRecordDetail>(`/api/algorithm-test/records/${recordId}`),
+  getTestRecordImages: (recordId: string, offset = 0, limit = 50) =>
+    request<{ items: TestRecordImage[]; total: number; offset: number }>(`/api/algorithm-test/records/${recordId}/images?offset=${offset}&limit=${limit}`),
   listWeights: () => request<{ items: BaseWeight[] }>("/api/weights"),
   uploadWeight: async (file: File, onProgress?: (progress: UploadProgress) => void) => {
     const form = new FormData();

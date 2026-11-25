@@ -23,6 +23,7 @@ import { InboxOutlined, MoreOutlined } from "@ant-design/icons";
 import { api, type UploadProgress } from "../api/client";
 import { AnnotationView } from "../App";
 import { ServiceManageView } from "./ServiceManageView";
+import { TestTaskView } from "./TestTaskView";
 import type { AnnotationDraft } from "../annotation/AnnotationCanvas";
 import { confirmDialog } from "../components/confirm";
 import { Toast } from "../components/Toast";
@@ -92,7 +93,7 @@ type PageMode = { kind: "list" } | { kind: "annotation"; dataset: TestDataset; i
  * 与训练数据集完全独立;后续阶段在此模块内追加 算法服务管理 / 测试任务 / 记录。
  */
 export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
-  const [section, setSection] = useState<"datasets" | "services">("datasets");
+  const [section, setSection] = useState<"datasets" | "services" | "tasks">("datasets");
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [mode, setMode] = useState<PageMode>({ kind: "list" });
   const [busy, setBusy] = useState(false);
@@ -343,6 +344,10 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     return <ServiceManageView />;
   }
 
+  if (section === "tasks") {
+    return <TestTaskView />;
+  }
+
   if (mode.kind === "annotation") {
     return (
       <>
@@ -454,10 +459,11 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       <header style={{ marginBottom: 16 }}>
         <Segmented
           value={section}
-          onChange={(value) => setSection(value as "datasets" | "services")}
+          onChange={(value) => setSection(value as "datasets" | "services" | "tasks")}
           options={[
             { value: "datasets", label: "测试数据集" },
             { value: "services", label: "算法服务" },
+            { value: "tasks", label: "测试任务" },
           ]}
           style={{ marginBottom: 8 }}
         />

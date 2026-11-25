@@ -1,0 +1,402 @@
+"""端到端算法测试的指标引擎:从 HTTP 服务的解析结果与预期标注计算检测/分类指标。
+
+口径对齐 Ultralytics/COCO:
+- 匹配:每图预测按分数降序,与同类未匹配 GT 做贪心最大 IoU 匹配;
+- AP:PR 曲线 all-point 插值(precision envelope 的阶梯积分,与 Ultralytics compute_ap 一致);
+- mAP50-95:IoU 0.5:0.05:0.95 十档各自匹配求 AP 后平均;
+- point 指标(P/R/F1):任务 conf 阈值切片 + 任务 IoU 阈值下的 TP/FP/FN 计数。
+
+输入是纯数据(不依赖 ORM),便于单测与 P4 复核口径重算。
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from typing import Any, Iterable
+
+IOU_STEPS = [round(0.5 + 0.05 * index, 2) for index in range(10)]
+
+
+@dataclass(frozen=True)
+class DetectionInput:
+    label: str
+    score: float
+    bbox: tuple[float, float, float, float] | None = None
+    polygon: tuple[tuple[float, float], ...] | None = None
+
+
+@dataclass(frozen=True)
+class GroundTruthInput:
+    label: str
+    bbox: tuple[float, float, float, float] | None = None
+    polygon: tuple[tuple[float, float], ...] | None = None
+    difficult: bool = False
+
+
+@dataclass
+class ImageInput:
+    detections: list[DetectionInput] = field(default_factory=list)
+    ground_truth: list[GroundTruthInput] = field(default_factory=list)
+    image_id: str = ""
+    file_name: str = ""
+
+
+def bbox_iou(left: tuple[float, float, float, float], right: tuple[float, float, float, float]) -> float:
+    x1, y1 = max(left[0], right[0]), max(left[1], right[1])
+    x2, y2 = min(left[0] + left[2], right[0] + right[2]), min(left[1] + left[3], right[1] + right[3])
+    intersection = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    union = left[2] * left[3] + right[2] * right[3] - intersection
+    return intersection / union if union > 0 else 0.0
+
+
+def polygon_iou(left: tuple[tuple[float, float], ...], right: tuple[tuple[float, float], ...]) -> float:
+    """多边形 IoU:网格光栅化(512²),与 error_samples 的口径一致。"""
+    import numpy as np
+    import cv2
+
+    size = 512
+
+    def raster(polygon: tuple[tuple[float, float], ...]):
+        xs = [point[0] for point in polygon]
+        ys = [point[1] for point in polygon]
+        x_min, x_max = min(xs), max(xs)
+        y_min, y_max = min(ys), max(ys)
+        span_x = (x_max - x_min) or 1.0
+        span_y = (y_max - y_min) or 1.0
+        mask = np.zeros((size, size), dtype=np.uint8)
+        points = np.array(
+            [
+                [min(max(round((point[0] - x_min) / span_x * (size - 1)), 0), size - 1),
+                 min(max(round((point[1] - y_min) / span_y * (size - 1)), 0), size - 1)]
+                for point in polygon
+            ],
+            dtype=np.int32,
+        )
+        cv2.fillPoly(mask, [points], 1)
+        return mask
+
+    masks = [raster(polygon) for polygon in (left, right)]
+    intersection = int(np.logical_and(*masks).sum())
+    union = int(np.logical_or(*masks).sum())
+    return intersection / union if union else 0.0
+
+
+def _shape_iou(left: DetectionInput | GroundTruthInput, right: DetectionInput | GroundTruthInput) -> float:
+    if left.polygon and right.polygon:
+        return polygon_iou(left.polygon, right.polygon)
+    if left.bbox and right.bbox:
+        return bbox_iou(left.bbox, right.bbox)
+    return 0.0
+
+
+def match_image(image: ImageInput, iou_threshold: float) -> list[tuple[int, int, float]]:
+    """单图贪心匹配:预测按分数降序,与同类未匹配 GT 取最大 IoU。
+
+    返回 [(pred_index, gt_index, iou)],未匹配的预测不在列表里;匹配与类别绑定
+    (IoU 达标但类别不同会在错误样本里记为 wrong_class,不占用 GT)。
+    """
+
+    order = sorted(range(len(image.detections)), key=lambda index: -image.detections[index].score)
+    available = set(range(len(image.ground_truth)))
+    pairs: list[tuple[int, int, float]] = []
+    for pred_index in order:
+        detection = image.detections[pred_index]
+        best_index, best_iou = None, 0.0
+        for gt_index in available:
+            truth = image.ground_truth[gt_index]
+            if truth.label != detection.label:
+                continue
+            iou = _shape_iou(detection, truth)
+            if iou > best_iou:
+                best_index, best_iou = gt_index, iou
+        if best_index is not None and best_iou >= iou_threshold:
+            available.discard(best_index)
+            pairs.append((pred_index, best_index, best_iou))
+    return pairs
+
+
+def average_precision(flags: list[tuple[float, bool]], n_gt: int) -> float:
+    """All-point 插值 AP。flags: (score, is_tp) 任意顺序;与 Ultralytics compute_ap 同口径。"""
+
+    if n_gt <= 0:
+        return float("nan")
+    ordered = sorted(flags, key=lambda item: -item[0])
+    tp_cum = 0
+    fp_cum = 0
+    points: list[tuple[float, float]] = []  # (recall, precision)
+    for _score, is_tp in ordered:
+        if is_tp:
+            tp_cum += 1
+        else:
+            fp_cum += 1
+        points.append((tp_cum / n_gt, tp_cum / (tp_cum + fp_cum)))
+    # precision envelope: 从后向前取运行最大,使 P(r) 单调不增
+    for index in range(len(points) - 2, -1, -1):
+        points[index] = (points[index][0], max(points[index][1], points[index + 1][1]))
+    ap = 0.0
+    previous_recall = 0.0
+    for recall, precision in points:
+        ap += (recall - previous_recall) * precision
+        previous_recall = recall
+    return ap
+
+
+def _classes_of(images: list[ImageInput]) -> list[str]:
+    seen: dict[str, int] = {}
+    for image in images:
+        for truth in image.ground_truth:
+            if not truth.difficult:
+                seen[truth.label] = seen.get(truth.label, 0) + 1
+    return sorted(seen)
+
+
+def _error_samples(images: list[ImageInput], matched: dict[str, set[tuple[int, int]]], conf: float, iou_threshold: float) -> dict[str, list[dict]]:
+    """错误样本四分类:漏检/误检/错类/低置信度。按图片汇总,数量截断 200。"""
+
+    missed: list[dict] = []
+    false_positives: list[dict] = []
+    wrong_class: list[dict] = []
+    low_confidence: list[dict] = []
+    for image_index, image in enumerate(images):
+        matched_pairs = matched.get(image.image_id or str(image_index), set())
+        matched_preds = {pair[0] for pair in matched_pairs}
+        matched_gts = {pair[1] for pair in matched_pairs}
+        file_name = image.file_name or image.image_id or str(image_index)
+        for gt_index, truth in enumerate(image.ground_truth):
+            if truth.difficult:
+                continue
+            if gt_index in matched_gts:
+                continue
+            # 是否被同类低置信度预测命中(低于 conf 切片)
+            shadowed = any(
+                detection.label == truth.label and detection.score < conf and _shape_iou(detection, truth) >= iou_threshold
+                for detection in image.detections
+            )
+            if shadowed:
+                low_confidence.append({"image": file_name, "gt_class": truth.label})
+            else:
+                # 是否被异类预测框住(错类)
+                cross = any(
+                    detection.label != truth.label and detection.score >= conf and _shape_iou(detection, truth) >= iou_threshold
+                    for detection in image.detections
+                )
+                if cross:
+                    wrong_class.append({"image": file_name, "gt_class": truth.label})
+                else:
+                    missed.append({"image": file_name, "gt_class": truth.label})
+        for pred_index, detection in enumerate(image.detections):
+            if pred_index in matched_preds or detection.score < conf:
+                continue
+            false_positives.append({"image": file_name, "pred_class": detection.label, "score": round(detection.score, 4)})
+    return {
+        "missed": missed[:200],
+        "false_positive": false_positives[:200],
+        "wrong_class": wrong_class[:200],
+        "low_confidence": low_confidence[:200],
+    }
+
+
+def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: float, iou_basis: str = "bbox") -> dict[str, Any]:
+    """检测/分割/OBB 主入口:point 指标 + mAP50/50-95 + 分类别 + 错误样本。"""
+
+    classes = _classes_of(images)
+    per_class_ap: dict[str, dict[float, float]] = {name: {} for name in classes}
+
+    def class_flags(cls: str, threshold: float) -> tuple[list[tuple[float, bool]], int]:
+        flags: list[tuple[float, bool]] = []
+        n_gt = 0
+        for image in images:
+            truth_indices = [index for index, truth in enumerate(image.ground_truth) if truth.label == cls and not truth.difficult]
+            n_gt += len(truth_indices)
+            sub = ImageInput(
+                image_id=image.image_id,
+                file_name=image.file_name,
+                detections=[item for item in image.detections if item.label == cls],
+                ground_truth=[image.ground_truth[index] for index in truth_indices],
+            )
+            matched_preds = {pair[0] for pair in match_image(sub, threshold)}
+            for pred_index, detection in enumerate(sub.detections):
+                flags.append((detection.score, pred_index in matched_preds))
+        return flags, n_gt
+
+    for cls in classes:
+        for threshold in IOU_STEPS:
+            flags, n_gt = class_flags(cls, threshold)
+            per_class_ap[cls][threshold] = average_precision(flags, n_gt)
+
+    # 任务 IoU 阈值下的逐图匹配(point 指标与错误样本共用)
+    matched_by_image: dict[str, set[tuple[int, int]]] = {}
+    total_tp = total_fp = total_fn = 0
+    difficult_tp = difficult_fn = 0
+    clean_images = 0
+    for image_index, image in enumerate(images):
+        key = image.image_id or str(image_index)
+        pairs = match_image(image, iou)
+        matched_preds = {pair[0] for pair in pairs}
+        matched_gts = {pair[1] for pair in pairs}
+        matched_by_image[key] = {(pair[0], pair[1]) for pair in pairs}
+        total_tp += len(matched_preds)
+        total_fp += sum(1 for index, detection in enumerate(image.detections) if detection.score >= conf and index not in matched_preds)
+        for gt_index, truth in enumerate(image.ground_truth):
+            if truth.difficult:
+                if gt_index in matched_gts:
+                    difficult_tp += 1
+                else:
+                    difficult_fn += 1
+            elif gt_index not in matched_gts:
+                total_fn += 1
+        has_fp = any(index not in matched_preds and detection.score >= conf for index, detection in enumerate(image.detections))
+        has_miss = any(gt_index not in matched_gts and not truth.difficult for gt_index, truth in enumerate(image.ground_truth))
+        if not has_fp and not has_miss:
+            clean_images += 1
+
+    precision = total_tp / (total_tp + total_fp) if total_tp + total_fp else 0.0
+    recall = total_tp / (total_tp + total_fn) if total_tp + total_fn else 0.0
+    f1 = 2 * precision * recall / (precision + recall) if precision + recall else 0.0
+
+    per_class_rows: list[dict] = []
+    for cls in classes:
+        row_tp = row_fp = row_fn = 0
+        for image in images:
+            truths = [truth for truth in image.ground_truth if truth.label == cls and not truth.difficult]
+            detections = [item for item in image.detections if item.label == cls]
+            sub = ImageInput(image_id=image.image_id, detections=detections, ground_truth=truths)
+            pairs = {pair[0] for pair in match_image(sub, iou)}
+            row_tp += len(pairs)
+            row_fp += sum(1 for index in range(len(detections)) if detections[index].score >= conf and index not in pairs)
+            row_fn += len(truths) - len(pairs)
+        row_precision = row_tp / (row_tp + row_fp) if row_tp + row_fp else 0.0
+        row_recall = row_tp / (row_tp + row_fn) if row_tp + row_fn else 0.0
+        ap_values = [per_class_ap[cls][threshold] for threshold in IOU_STEPS]
+        per_class_rows.append({
+            "class": cls,
+            "support": sum(1 for image in images for truth in image.ground_truth if truth.label == cls and not truth.difficult),
+            "map50": None if math.isnan(per_class_ap[cls][0.5]) else round(per_class_ap[cls][0.5], 4),
+            "map50_95": None if any(math.isnan(value) for value in ap_values) else round(sum(ap_values) / len(ap_values), 4),
+            "precision": round(row_precision, 4),
+            "recall": round(row_recall, 4),
+            "f1": round(2 * row_precision * row_recall / (row_precision + row_recall), 4) if row_precision + row_recall else 0.0,
+        })
+
+    def mean_ap(threshold: float) -> float | None:
+        values = [per_class_ap[cls][threshold] for cls in classes]
+        valid = [value for value in values if not math.isnan(value)]
+        return round(sum(valid) / len(valid), 4) if valid else None
+
+    all_ap5095 = [per_class_ap[cls][threshold] for cls in classes for threshold in IOU_STEPS]
+    valid_5095 = [value for value in all_ap5095 if not math.isnan(value)]
+
+    return {
+        "iou_basis": iou_basis,
+        "overall": {
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(f1, 4),
+            "tp": total_tp,
+            "fp": total_fp,
+            "fn": total_fn,
+            "image_accuracy": round(clean_images / len(images), 4) if images else 0.0,
+            "difficult": {"tp": difficult_tp, "fn": difficult_fn},
+        },
+        "map50": mean_ap(0.5),
+        "map50_95": round(sum(valid_5095) / len(valid_5095), 4) if valid_5095 else None,
+        "per_class": per_class_rows,
+        "error_samples": _error_samples(images, matched_by_image, conf, iou),
+    }
+
+
+def compute_classify_metrics(images: list[ImageInput], *, conf: float) -> dict[str, Any]:
+    """分类指标:top-1 准确率、macro P/R/F1、混淆矩阵。预测取每图最高分的一条。"""
+
+    classes = _classes_of(images)
+    confusion: dict[tuple[str, str], int] = {}
+    correct = 0
+    total = 0
+    for image in images:
+        truths = [truth for truth in image.ground_truth if not truth.difficult]
+        if not truths:
+            continue
+        truth = truths[0].label
+        prediction = max(image.detections, key=lambda item: item.score).label if image.detections else ""
+        if not prediction:
+            prediction = "(未识别)"
+            if prediction not in classes:
+                classes = [*classes, prediction]
+        total += 1
+        confusion[(truth, prediction)] = confusion.get((truth, prediction), 0) + 1
+        if prediction == truth:
+            correct += 1
+    per_class_rows = []
+    precisions: list[float] = []
+    recalls: list[float] = []
+    for cls in classes:
+        tp = confusion.get((cls, cls), 0)
+        predicted = sum(count for (truth, _pred), count in confusion.items() if truth == cls)
+        actual = sum(count for (_truth, pred), count in confusion.items() if pred == cls)
+        precision = tp / actual if actual else 0.0
+        recall = tp / predicted if predicted else 0.0
+        precisions.append(precision)
+        recalls.append(recall)
+        per_class_rows.append({
+            "class": cls,
+            "support": predicted,
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(2 * precision * recall / (precision + recall), 4) if precision + recall else 0.0,
+        })
+    macro_p = sum(precisions) / len(precisions) if precisions else 0.0
+    macro_r = sum(recalls) / len(recalls) if recalls else 0.0
+    misclassified: list[dict] = []
+    for image in images:
+        truths = [truth for truth in image.ground_truth if not truth.difficult]
+        if not truths:
+            continue
+        prediction = max(image.detections, key=lambda item: item.score).label if image.detections else ""
+        if prediction != truths[0].label:
+            misclassified.append({"image": image.file_name or image.image_id, "gt_class": truths[0].label, "pred_class": prediction})
+    return {
+        "classify": {
+            "top1_accuracy": round(correct / total, 4) if total else 0.0,
+            "macro_precision": round(macro_p, 4),
+            "macro_recall": round(macro_r, 4),
+            "macro_f1": round(2 * macro_p * macro_r / (macro_p + macro_r), 4) if macro_p + macro_r else 0.0,
+            "confusion": [[classes.index(truth), classes.index(pred), count] for (truth, pred), count in sorted(confusion.items())],
+            "classes": classes,
+        },
+        "per_class": per_class_rows,
+        "error_samples": {
+            "missed": [],
+            "false_positive": misclassified[:200],
+            "wrong_class": [],
+            "low_confidence": [],
+        },
+        "iou_basis": None,
+    }
+
+
+def compute_metrics(images: list[ImageInput], *, task_type: str, conf: float, iou: float, iou_basis: str = "bbox") -> dict[str, Any]:
+    if task_type == "classify":
+        return compute_classify_metrics(images, conf=conf)
+    return compute_detection_metrics(images, conf=conf, iou=iou, iou_basis=iou_basis)
+
+
+def latency_percentiles(latencies: list[float], warmup_discard: int = 3) -> dict[str, float | None]:
+    """延迟分位:剔除前 N 张预热后给 mean/p50/p95/max。"""
+
+    samples = sorted(latencies[warmup_discard:]) if len(latencies) > warmup_discard else sorted(latencies)
+    if not samples:
+        return {"mean": None, "p50": None, "p95": None, "max": None, "warmup_discarded": min(warmup_discard, len(latencies)), "samples": 0}
+
+    def percentile(values: list[float], fraction: float) -> float:
+        index = min(int(round(fraction * (len(values) - 1))), len(values) - 1)
+        return values[index]
+
+    return {
+        "mean": round(sum(samples) / len(samples), 2),
+        "p50": round(percentile(samples, 0.50), 2),
+        "p95": round(percentile(samples, 0.95), 2),
+        "max": round(samples[-1], 2),
+        "warmup_discarded": min(warmup_discard, len(latencies)),
+        "samples": len(samples),
+    }

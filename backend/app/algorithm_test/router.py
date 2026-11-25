@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Query, Request, Response, UploadFile
 from fastapi.responses import FileResponse
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.dependencies import get_session, get_settings, get_storage
@@ -37,8 +37,11 @@ from app.algorithm_test.schemas import (
     TestImagePage,
     TestImageResponse,
     TestImageUpdate,
+    TestTaskCreate,
     TestUploadResponse,
 )
+from app.algorithm_test import task_runner
+from app.core.models import AlgorithmTestRecord, AlgorithmTestTask
 
 router = APIRouter(prefix="/algorithm-test", tags=["algorithm-test"])
 # 图片文件/缩略图独立前缀:路径短、无鉴权耦合,与数据集 file_router 同套路。
@@ -375,6 +378,132 @@ def list_deploy_nodes(settings: Settings = Depends(get_settings)):
             info["error"] = str(exc)
         nodes_out.append(info)
     return nodes_out
+
+
+# ---------------------------------------------------------------------------
+# 测试任务与记录
+# ---------------------------------------------------------------------------
+
+
+@router.post("/tasks", status_code=201)
+def post_task(payload: TestTaskCreate, session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestTaskResponse
+
+    task = task_runner.create_task(
+        session,
+        name=payload.name,
+        service_id=payload.service_id,
+        test_dataset_id=payload.test_dataset_id,
+        confidence=payload.confidence,
+        iou=payload.iou,
+        warmup_discard=payload.warmup_discard,
+    )
+    return TestTaskResponse.model_validate(task)
+
+
+@router.get("/tasks")
+def get_tasks(status: str | None = Query(default=None), session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestTaskResponse
+
+    query = select(AlgorithmTestTask).order_by(AlgorithmTestTask.created_at.desc())
+    if status:
+        query = query.where(AlgorithmTestTask.status == status)
+    return [TestTaskResponse.model_validate(item) for item in session.scalars(query)]
+
+
+@router.get("/tasks/{task_id}")
+def get_task_detail(task_id: str, session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestTaskResponse
+
+    return TestTaskResponse.model_validate(task_runner.get_task(session, task_id))
+
+
+@router.post("/tasks/{task_id}/cancel")
+def cancel_task(task_id: str, session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestTaskResponse
+
+    return TestTaskResponse.model_validate(task_runner.cancel_task(session, task_id))
+
+
+@router.post("/tasks/{task_id}/rerun", status_code=201)
+def rerun_task(task_id: str, session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestTaskResponse
+
+    return TestTaskResponse.model_validate(task_runner.rerun_task(session, task_id))
+
+
+@router.get("/records")
+def list_records(session: Session = Depends(get_session)):
+    from app.algorithm_test.schemas import TestRecordSummaryResponse
+
+    rows: list[TestRecordSummaryResponse] = []
+    for item in session.scalars(select(AlgorithmTestRecord).order_by(AlgorithmTestRecord.created_at.desc())):
+        metrics = item.metrics_auto or {}
+        latency = item.latency_stats or {}
+        rows.append(TestRecordSummaryResponse(
+            id=item.id,
+            task_id=item.task_id,
+            service_id=item.service_id,
+            model_id=item.model_id,
+            model_name=item.model_name,
+            model_version=item.model_version,
+            test_dataset_id=item.test_dataset_id,
+            test_dataset_name=item.test_dataset_name,
+            test_dataset_version=item.test_dataset_version,
+            params=item.params,
+            map50=metrics.get("map50"),
+            map50_95=metrics.get("map50_95"),
+            top1_accuracy=(metrics.get("classify") or {}).get("top1_accuracy") if isinstance(metrics.get("classify"), dict) else None,
+            p95_latency_ms=latency.get("p95"),
+            created_at=item.created_at,
+        ))
+    return rows
+
+
+@router.get("/records/{record_id}")
+def get_record(record_id: str, session: Session = Depends(get_session)):
+    record = session.get(AlgorithmTestRecord, record_id)
+    if record is None:
+        raise NotFoundError("algorithm_test_record_not_found", "Test record was not found.")
+    return {
+        "id": record.id,
+        "task_id": record.task_id,
+        "service_id": record.service_id,
+        "model_name": record.model_name,
+        "model_version": record.model_version,
+        "test_dataset_id": record.test_dataset_id,
+        "test_dataset_name": record.test_dataset_name,
+        "test_dataset_version": record.test_dataset_version,
+        "params": record.params,
+        "metrics_auto": record.metrics_auto,
+        "latency_stats": record.latency_stats,
+        "error_message": record.error_message,
+        "created_at": record.created_at,
+    }
+
+
+@router.get("/records/{record_id}/images")
+def get_record_images(record_id: str, offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200), session: Session = Depends(get_session)):
+    from app.core.models import AlgorithmTestImageResult
+
+    record = session.get(AlgorithmTestRecord, record_id)
+    if record is None:
+        raise NotFoundError("algorithm_test_record_not_found", "Test record was not found.")
+    query = select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id).order_by(AlgorithmTestImageResult.created_at)
+    items = list(session.scalars(query.offset(offset).limit(limit)))
+    total = session.scalar(select(func.count()).select_from(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id)) or 0
+    return {"items": [
+        {
+            "id": item.id,
+            "test_image_id": item.test_image_id,
+            "status": item.status,
+            "http_status": item.http_status,
+            "error": item.error,
+            "latency_ms": item.latency_ms,
+            "predictions": item.predictions,
+        }
+        for item in items
+    ], "total": total, "offset": offset}
 
 
 # ---------------------------------------------------------------------------

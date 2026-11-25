@@ -586,6 +586,85 @@ export interface ServiceValidateResult {
   image_accuracy: number;
 }
 
+// ---------------------------------------------------------------------------
+// 测试任务与记录
+// ---------------------------------------------------------------------------
+
+export type TestTaskStatus = "queued" | "preparing" | "running" | "computing" | "completed" | "failed" | "canceled";
+
+export interface TestTask {
+  id: string;
+  name: string;
+  service_id: string;
+  test_dataset_id: string;
+  status: TestTaskStatus;
+  progress: number;
+  params: { confidence?: number; iou?: number; warmup_discard?: number };
+  snapshot: Record<string, unknown>;
+  error_message: string | null;
+  started_at: string | null;
+  finished_at: string | null;
+  created_at: string;
+}
+
+export interface TestRecordSummary {
+  id: string;
+  task_id: string;
+  service_id: string;
+  model_id: string;
+  model_name: string;
+  model_version: string;
+  test_dataset_id: string;
+  test_dataset_name: string;
+  test_dataset_version: string;
+  params: { confidence?: number; iou?: number; warmup_discard?: number };
+  map50: number | null;
+  map50_95: number | null;
+  top1_accuracy: number | null;
+  p95_latency_ms: number | null;
+  created_at: string;
+}
+
+export interface TestRecordDetail extends TestRecordSummary {
+  metrics_auto: {
+    iou_basis?: string | null;
+    overall?: {
+      precision: number; recall: number; f1: number;
+      tp: number; fp: number; fn: number;
+      image_accuracy: number;
+      difficult?: { tp: number; fn: number };
+    };
+    map50?: number | null;
+    map50_95?: number | null;
+    per_class?: Array<{
+      class: string; support: number; map50?: number | null; map50_95?: number | null;
+      precision: number; recall: number; f1: number;
+    }>;
+    classify?: {
+      top1_accuracy: number; macro_precision: number; macro_recall: number; macro_f1: number;
+      confusion: number[][]; classes: string[];
+    };
+    error_samples?: {
+      missed: Array<{ image: string; gt_class: string }>;
+      false_positive: Array<{ image: string; pred_class: string; score: number }>;
+      wrong_class: Array<{ image: string; gt_class: string }>;
+      low_confidence: Array<{ image: string; gt_class: string }>;
+    };
+  };
+  latency_stats: { mean: number | null; p50: number | null; p95: number | null; max: number | null; warmup_discarded: number; samples: number } | null;
+  error_message: string | null;
+}
+
+export interface TestRecordImage {
+  id: string;
+  test_image_id: string;
+  status: "ok" | "call_failed" | "parse_failed" | "skipped";
+  http_status: number | null;
+  error: string | null;
+  latency_ms: number | null;
+  predictions: Array<{ label: string; score: number; bbox: number[] | null; polygon: [number, number][] | null }>;
+}
+
 export type TrainingStatus = "pending" | "dispatching" | "running" | "completed" | "failed" | "stopped";
 
 export interface TrainingTask {

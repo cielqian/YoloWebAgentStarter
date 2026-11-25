@@ -20,6 +20,7 @@ from app.logs.service import configure_runtime_logging
 from app.auto_annotation.queue import auto_annotation_queue
 from app.dataset.import_runner import recover_interrupted_imports
 from app.algorithm_test.ftp_import import recover_interrupted_test_imports
+from app.algorithm_test import task_runner as algorithm_test_task_runner
 from app.video_import.queue import video_import_queue
 from app.agent.service import AgentService
 from app.agent.runtime import AgentRunExecutor
@@ -48,6 +49,8 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
         recover_interrupted_dispatches(database.session_factory)
         recover_interrupted_imports(database.session_factory)
         recover_interrupted_test_imports(database.session_factory)
+        algorithm_test_task_runner.configure(database.session_factory, storage, resolved)
+        algorithm_test_task_runner.recover_orphaned()
         auto_annotation_queue.recover_orphaned()
         video_import_queue.recover_orphaned()
         AgentService(database.session_factory, resolved).recover_orphaned()

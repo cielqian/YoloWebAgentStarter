@@ -1,0 +1,198 @@
+"""指标引擎单元测试:AP 数值锚点、多 IoU 档、分类别、classify、延迟分位。"""
+
+from __future__ import annotations
+
+import pytest
+
+from app.algorithm_test.metrics import (
+    DetectionInput,
+    GroundTruthInput,
+    ImageInput,
+    average_precision,
+    bbox_iou,
+    compute_classify_metrics,
+    compute_detection_metrics,
+    latency_percentiles,
+    match_image,
+)
+
+
+def det(label: str, score: float, bbox: tuple[float, float, float, float] = (0, 0, 1, 1)) -> DetectionInput:
+    return DetectionInput(label=label, score=score, bbox=bbox)
+
+
+def gt(label: str, bbox: tuple[float, float, float, float] | None = None, difficult: bool = False) -> GroundTruthInput:
+    return GroundTruthInput(label=label, bbox=bbox, difficult=difficult)
+
+
+class TestAveragePrecision:
+    def test_perfect(self) -> None:
+        # 3 个 TP 按 score 排序,recall 到 1,precision 恒 1 → AP=1
+        assert average_precision([(0.9, True), (0.8, True), (0.7, True)], 3) == pytest.approx(1.0)
+
+    def test_all_missed(self) -> None:
+        # 只有 FP,recall 恒 0 → AP=0
+        assert average_precision([(0.9, False), (0.8, False)], 3) == pytest.approx(0.0)
+
+    def test_no_gt_returns_nan(self) -> None:
+        assert average_precision([(0.9, True)], 0) != average_precision([(0.9, True)], 0)  # nan != nan
+
+    def test_half_area(self) -> None:
+        # 1 TP(score 0.9) + 1 FP(score 0.8) vs 2 GT:
+        # r=0.5, p=1 → r=0.5, p=0.5 → AP = 0.5*1 = 0.5
+        assert average_precision([(0.9, True), (0.8, False)], 2) == pytest.approx(0.5)
+
+    def test_score_order_matters(self) -> None:
+        # FP 分数高于 TP:r=0.5 p=0.5 → r=0.5 p=1(envelope) → AP = 0.5*0.5 = 0.25
+        assert average_precision([(0.9, False), (0.8, True)], 2) == pytest.approx(0.25)
+
+    def test_order_independent_input(self) -> None:
+        assert average_precision([(0.7, True), (0.9, True), (0.8, False)], 2) == pytest.approx(average_precision([(0.9, True), (0.8, False), (0.7, True)], 2))
+
+
+class TestBBoxIou:
+    def test_identical(self) -> None:
+        assert bbox_iou((10, 10, 40, 40), (10, 10, 40, 40)) == pytest.approx(1.0)
+
+    def test_disjoint(self) -> None:
+        assert bbox_iou((0, 0, 10, 10), (50, 50, 10, 10)) == 0.0
+
+    def test_half_overlap(self) -> None:
+        # 交集 200,并集 400+400-200=600 → 1/3
+        assert bbox_iou((0, 0, 20, 20), (10, 0, 20, 20)) == pytest.approx(200 / 600)
+
+
+class TestMatchImage:
+    def test_greedy_takes_best_iou(self) -> None:
+        image = ImageInput(
+            detections=[det("a", 0.9, (0, 0, 10, 10)), det("a", 0.8, (8, 0, 10, 10))],
+            ground_truth=[gt("a", (0, 0, 10, 10)), gt("a", (80, 80, 10, 10))],
+        )
+        pairs = match_image(image, 0.5)
+        matched = {pair[0] for pair in pairs}
+        # 高分的与第一个 GT 完全重合;低分的与第二个 GT 无交集 → 只有一个 TP
+        assert matched == {0}
+
+    def test_class_binding(self) -> None:
+        image = ImageInput(
+            detections=[det("a", 0.9, (0, 0, 10, 10))],
+            ground_truth=[gt("b", (0, 0, 10, 10))],
+        )
+        assert match_image(image, 0.5) == []
+
+
+class TestDetectionMetrics:
+    def test_perfect_detection(self) -> None:
+        images = [
+            ImageInput(
+                image_id=f"i{index}",
+                detections=[det("crack", 0.9, (10, 10, 40, 40)), det("rust", 0.7, (60, 60, 30, 30))],
+                ground_truth=[gt("crack", (10, 10, 40, 40)), gt("rust", (60, 60, 30, 30))],
+            )
+            for index in range(3)
+        ]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["map50"] == pytest.approx(1.0)
+        assert metrics["map50_95"] == pytest.approx(1.0)
+        assert metrics["overall"]["precision"] == 1.0
+        assert metrics["overall"]["recall"] == 1.0
+        assert metrics["overall"]["image_accuracy"] == 1.0
+
+    def test_all_missed(self) -> None:
+        images = [ImageInput(image_id="i0", detections=[], ground_truth=[gt("crack", (0, 0, 10, 10))])]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["map50"] == 0.0
+        assert metrics["overall"]["recall"] == 0.0
+        assert metrics["error_samples"]["missed"][0]["gt_class"] == "crack"
+
+    def test_conf_slice_fp(self) -> None:
+        # 一个低于 conf 的 FP 不计入 point 指标
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("crack", 0.9, (0, 0, 10, 10)), det("crack", 0.1, (50, 50, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10))],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["overall"]["fp"] == 0
+        assert metrics["overall"]["precision"] == 1.0
+
+    def test_wrong_class_sample(self) -> None:
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("rust", 0.9, (0, 0, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10))],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["error_samples"]["wrong_class"][0]["gt_class"] == "crack"
+        assert metrics["error_samples"]["false_positive"][0]["pred_class"] == "rust"
+
+    def test_difficult_excluded(self) -> None:
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("crack", 0.9, (0, 0, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10)), gt("crack", (50, 50, 10, 10), difficult=True)],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["overall"]["recall"] == 1.0
+        assert metrics["overall"]["difficult"] == {"tp": 0, "fn": 1}
+
+    def test_iou_tight_prediction_lowers_map5095(self) -> None:
+        # 预测与 GT 有 0.6 IoU:mAP50 高,mAP50-95(高 IoU 档不匹配)低
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("crack", 0.9, (0, 0, 20, 20))],
+            ground_truth=[gt("crack", (0, 0, 20, 12.5))],  # 交 20*12.5=250 并 20*20 → 0.625
+        )]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["map50"] == pytest.approx(1.0)
+        assert metrics["map50_95"] < 0.6  # 只有 ≤0.6 档位是 TP
+
+    def test_per_class_rows(self) -> None:
+        images = [
+            ImageInput(image_id="i0", detections=[det("a", 0.9, (0, 0, 10, 10))], ground_truth=[gt("a", (0, 0, 10, 10))]),
+            ImageInput(image_id="i1", detections=[], ground_truth=[gt("b", (0, 0, 10, 10))]),
+        ]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        by_name = {row["class"]: row for row in metrics["per_class"]}
+        assert by_name["a"]["map50"] == pytest.approx(1.0)
+        assert by_name["b"]["map50"] == 0.0
+        assert by_name["b"]["support"] == 1
+
+
+class TestClassifyMetrics:
+    def test_confusion_and_accuracy(self) -> None:
+        images = [
+            ImageInput(image_id="i0", detections=[det("正常", 0.9)], ground_truth=[gt("正常")]),
+            ImageInput(image_id="i1", detections=[det("锈蚀", 0.8)], ground_truth=[gt("正常")]),
+            ImageInput(image_id="i2", detections=[det("锈蚀", 0.7)], ground_truth=[gt("锈蚀")]),
+            ImageInput(image_id="i3", detections=[], ground_truth=[gt("锈蚀")]),
+        ]
+        metrics = compute_classify_metrics(images, conf=0.25)
+        assert metrics["classify"]["top1_accuracy"] == pytest.approx(0.5)
+        # 错误样本: i1(正常→锈蚀) + i3(无预测)
+        misclassified = metrics["error_samples"]["false_positive"]
+        assert len(misclassified) == 2
+
+    def test_macro(self) -> None:
+        images = [
+            ImageInput(image_id="i0", detections=[det("a", 0.9)], ground_truth=[gt("a")]),
+            ImageInput(image_id="i1", detections=[det("a", 0.8)], ground_truth=[gt("b")]),
+        ]
+        metrics = compute_classify_metrics(images, conf=0.25)
+        # a: P=0.5 R=1; b: P=0 R=0 → macro P=0.25, R=0.5
+        assert metrics["classify"]["macro_precision"] == pytest.approx(0.25)
+        assert metrics["classify"]["macro_recall"] == pytest.approx(0.5)
+
+
+class TestLatency:
+    def test_percentiles_with_warmup(self) -> None:
+        latencies = [500.0, 400.0, 300.0, 20.0, 22.0, 24.0, 30.0]
+        stats = latency_percentiles(latencies, warmup_discard=3)
+        assert stats["warmup_discarded"] == 3
+        assert stats["samples"] == 4
+        assert stats["mean"] == pytest.approx(24.0)
+        assert stats["max"] == 30.0
+
+    def test_empty(self) -> None:
+        stats = latency_percentiles([], warmup_discard=3)
+        assert stats["mean"] is None
