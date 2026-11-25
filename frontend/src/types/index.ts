@@ -537,6 +537,7 @@ export interface ServiceDeployConfig {
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string | null;
   response_mode: "sync" | "callback";
+  callback_timeout_s?: number;
   task_type_map: Record<string, string>;
 }
 

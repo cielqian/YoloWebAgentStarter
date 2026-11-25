@@ -41,20 +41,50 @@ def build_call_context(
     test_dataset: TestDataset,
     image: TestImage,
     deploy_config: dict,
+    settings: Settings | None = None,
+    normal_url: str = "",
 ) -> dict[str, str]:
-    """组装一次调用的占位符上下文。"""
+    """组装一次调用的占位符上下文(含附录N 回调地址与判别基准图)。"""
 
     context = {
         "host": host,
         "request_id": uuid.uuid4().hex,
         "image_url": image.ftp_path or "",
     }
+    if normal_url:
+        context["image_normal_url"] = normal_url
+    # 附录N requestHostIp/requestHostPort:结果回调到平台的地址
+    if settings is not None:
+        base = str(settings.backend_base_url or "").strip()
+        if base:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(base if "://" in base else f"http://{base}")
+            if parsed.hostname:
+                context["callback_host"] = parsed.hostname
+            if parsed.port:
+                context["callback_port"] = str(parsed.port)
+            context["callback_url"] = f"{base.rstrip('/')}/api/algorithm-test/callback/picAnalyseRetNotify"
     if image.point_id:
         context["object_id"] = image.point_id
     task_type_map = (deploy_config or {}).get("task_type_map") or {}
     if test_dataset.task_type in task_type_map:
         context["type"] = str(task_type_map[test_dataset.task_type])
     return context
+
+
+def check_ack_code(payload: Any) -> int | None:
+    """附录N 应答码校验:body 含 code 字段时返回其值(200 为成功),否则 None。
+
+    同步返回结果的服务(body 无 code 字段)不受影响。
+    """
+
+    if isinstance(payload, dict) and isinstance(payload.get("code"), (int, str)):
+        try:
+            return int(payload["code"])
+        except (TypeError, ValueError):
+            return None
+    return None
 
 
 def call_service(request_config: dict, context: dict[str, str], *, timeout: float = 30.0) -> tuple[int, float, Any]:
@@ -76,6 +106,11 @@ def call_service(request_config: dict, context: dict[str, str], *, timeout: floa
         payload = response.json()
     except ValueError as exc:
         raise ValidationError("algorithm_service_bad_response", f"服务返回的不是 JSON(HTTP {response.status_code})。") from exc
+    # 附录N:HTTP 200 但 body code 非 200 属于被拒绝的请求
+    if response.status_code == 200:
+        ack = check_ack_code(payload)
+        if ack is not None and ack != 200:
+            raise ValidationError("algorithm_service_ack_rejected", f"服务应答 code={ack}(非 200),请求被拒绝。")
     return response.status_code, latency_ms, payload
 
 
@@ -171,3 +206,92 @@ def compare_with_expected(
     missed = len(unmatched_gt)
     total = matched + missed + false_alarms
     return {"matched": matched, "missed": missed, "false_alarms": false_alarms, "image_accuracy": (matched / total) if total else 1.0}
+
+
+# ---------------------------------------------------------------------------
+# 附录N 异步回调(picAnalyseRetNotify)解析
+# ---------------------------------------------------------------------------
+
+RESULT_CODE_MESSAGES = {2000: None, 2001: "图像数据错误(未能获取图像)", 2002: "算法分析失败"}
+
+
+def _pos_to_shapes(pos: Any) -> tuple[list[float] | None, list[list[float]] | None]:
+    """附录N pos → (bbox, polygon)。矩形框=两 点(左上+右下);多边形=顺时针点列。
+
+    pos 形如 [{"areas":[{"x":10,"y":15},...]}, ...];只取第一个区域作为该条
+    结果的定位(附录N 一条 result 的多区域一般是同一目标的多框表示)。
+    """
+
+    if not isinstance(pos, list) or not pos:
+        return None, None
+    first = pos[0]
+    areas = first.get("areas") if isinstance(first, dict) else None
+    if not isinstance(areas, list) or not areas:
+        return None, None
+    points: list[list[float]] = []
+    for area in areas:
+        if not isinstance(area, dict) or "x" not in area or "y" not in area:
+            continue
+        try:
+            points.append([float(area["x"]), float(area["y"])])
+        except (TypeError, ValueError):
+            continue
+    if not points:
+        return None, None
+    if len(points) == 2:
+        (x1, y1), (x2, y2) = points
+        left, top = min(x1, x2), min(y1, y2)
+        return [left, top, abs(x2 - x1), abs(y2 - y1)], None
+    return None, points
+
+
+def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) -> list[dict[str, Any]]:
+    """解析 picAnalyseRetNotify 回调体,产出与同步解析同构的 detections 列表。
+
+    结构:{requestId, resultList|resultsList: [{objectId, results: [{type, value,
+    code, resImageUrl, pos, conf, desc}]}]};code 非 2000 的条目抛出携带码的
+    ValidationError(由回调路由落 call_failed),type 经 type_class_map 映射为类别名。
+    """
+
+    config = parse_config or {}
+    type_class_map = config.get("type_class_map") or {}
+    body = payload if isinstance(payload, dict) else {}
+    rows = body.get("resultList")
+    if not isinstance(rows, list):
+        rows = body.get("resultsList")
+    if not isinstance(rows, list):
+        raise ValidationError("appendix_n_callback_shape", "回调缺少 resultList/resultsList 数组。")
+    detections: list[dict[str, Any]] = []
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        for result in row.get("results") or []:
+            if not isinstance(result, dict):
+                continue
+            try:
+                code = int(result.get("code") or 2000)
+            except (TypeError, ValueError):
+                code = 2000
+            if code != 2000:
+                raise ValidationError(
+                    "appendix_n_result_error",
+                    f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
+                )
+            raw_type = str(result.get("type") or "")
+            label = str(type_class_map.get(raw_type, raw_type))
+            try:
+                score = round(float(result.get("conf") or 0.0), 4)
+            except (TypeError, ValueError):
+                score = 0.0
+            bbox, polygon = _pos_to_shapes(result.get("pos"))
+            detections.append({
+                "label": label,
+                "score": score,
+                "bbox": bbox,
+                "polygon": polygon,
+                "value": str(result.get("value") or ""),
+                "desc": str(result.get("desc") or ""),
+                "object_id": str(row.get("objectId") or ""),
+                "res_image_url": str(result.get("resImageUrl") or ""),
+            })
+    return detections

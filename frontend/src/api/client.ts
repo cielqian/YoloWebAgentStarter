@@ -497,6 +497,8 @@ export const api = {
     request<{ id: string; metrics_reviewed: unknown }>(`/api/algorithm-test/records/${recordId}/finish-review`, json({})),
   compareRecords: (recordA: string, recordB: string) =>
     request<RecordCompareResult>("/api/algorithm-test/records/compare", json({ record_a: recordA, record_b: recordB })),
+  pushAlgorithmUpdate: (payload: { model_id: string; target_url: string; ftp_dir?: string; timeout_s?: number }) =>
+    request<{ request_id: string; status: string; algorithm_path: string; message: string }>("/api/algorithm-test/appendix-n/algorithm-update", json(payload)),
   listWeights: () => request<{ items: BaseWeight[] }>("/api/weights"),
   uploadWeight: async (file: File, onProgress?: (progress: UploadProgress) => void) => {
     const form = new FormData();

@@ -42,7 +42,8 @@ from app.algorithm_test.schemas import (
 )
 from app.algorithm_test import task_runner
 from app.algorithm_test import review as test_review
-from app.core.models import AlgorithmTestRecord, AlgorithmTestTask
+from app.algorithm_test import service_invoke
+from app.core.models import AlgorithmTestImageResult, AlgorithmTestRecord, AlgorithmTestTask
 from app.settings.schemas import TrainingNodeCreate, TrainingNodeTestRequest
 
 router = APIRouter(prefix="/algorithm-test", tags=["algorithm-test"])
@@ -223,7 +224,7 @@ def get_image_neighbors(test_dataset_id: str, image_id: str, session: Session = 
 
 @router.patch("/datasets/{test_dataset_id}/images/{image_id}", response_model=TestImageResponse)
 def patch_image(test_dataset_id: str, image_id: str, payload: TestImageUpdate, session: Session = Depends(get_session)) -> TestImageResponse:
-    return _image_response(test_datasets.update_test_image(session, test_dataset_id, image_id, payload.point_id))
+    return _image_response(test_datasets.update_test_image(session, test_dataset_id, image_id, payload.point_id, payload.normal_image_id))
 
 
 @router.delete("/datasets/{test_dataset_id}/images/{image_id}", status_code=204, response_class=Response, response_model=None)
@@ -636,6 +637,84 @@ def compare_records(payload: dict, session: Session = Depends(get_session)):
     if not record_a or not record_b:
         raise ValidationError("compare_records_required", "record_a 与 record_b 必填。")
     return test_review.compare_records(session, record_a, record_b)
+
+
+# ---------------------------------------------------------------------------
+# 附录N 回调接收(异步协议:分析主机主动回调平台)
+# ---------------------------------------------------------------------------
+
+
+@router.post("/callback/picAnalyseRetNotify")
+def pic_analyse_ret_notify(payload: dict, session: Session = Depends(get_session)):
+    """分析结果反馈(附录N 3.2):按 requestId 关联测试任务的每图结果。
+
+    返回 {code:200/400/500} 与附录N 表N.8 对齐;业务级失败(结果 code 非 2000)
+    已落到每图结果,回调本身仍回 200。
+    """
+
+    from app.algorithm_test import callback_registry
+    from app.core.models import AlgorithmTestRecord
+
+    request_id = str((payload or {}).get("requestId") or "")
+    if not request_id:
+        return {"code": 400}
+    result = session.scalar(select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id))
+    if result is None:
+        return {"code": 400}
+    record = session.get(AlgorithmTestRecord, result.record_id)
+    task = session.get(AlgorithmTestTask, record.task_id) if record else None
+    parse_config = ((task.snapshot or {}).get("parse_config") if task else None) or {}
+    try:
+        detections = service_invoke.parse_appendix_n_callback(payload, parse_config)
+        result.predictions = detections
+        result.status = "ok"
+        result.error = None
+        session.commit()
+        callback_registry.resolve(request_id)
+        return {"code": 200}
+    except ValidationError as exc:
+        result.status = "call_failed"
+        result.error = exc.message
+        session.commit()
+        callback_registry.resolve(request_id)
+        return {"code": 200}
+
+
+@router.post("/callback/algorithmUpdateResult")
+def algorithm_update_result(payload: dict):
+    """算法更新结果反馈(附录N 3.4):{requestId, result: 0|1}。"""
+
+    from app.algorithm_test import algorithm_update
+
+    request_id = str((payload or {}).get("requestId") or "")
+    result = str((payload or {}).get("result") or "")
+    if not request_id or result not in ("0", "1", 0, 1):
+        return {"code": 400}
+    algorithm_update.receive_update_result(request_id, str(result))
+    return {"code": 200}
+
+
+@router.post("/appendix-n/algorithm-update")
+def push_algorithm_update(payload: dict, session: Session = Depends(get_session), storage: Storage = Depends(get_storage), settings: Settings = Depends(get_settings)):
+    """向外部附录N 分析主机推送算法更新(组包→FTP→algorithmUpdate→等回调)。"""
+
+    from app.algorithm_test import algorithm_update
+
+    model_id = str((payload or {}).get("model_id") or "")
+    target_url = str((payload or {}).get("target_url") or "").strip()
+    if not model_id or not target_url:
+        raise ValidationError("algorithm_update_payload_invalid", "model_id 与 target_url 必填。")
+    if not target_url.lower().startswith(("http://", "https://")):
+        raise ValidationError("algorithm_update_payload_invalid", "target_url 必须以 http:// 或 https:// 开头。")
+    return algorithm_update.push_update(
+        session,
+        storage,
+        settings,
+        model_id=model_id,
+        target_url=target_url,
+        ftp_dir=str((payload or {}).get("ftp_dir") or "/ywa-algo-update"),
+        timeout_seconds=float((payload or {}).get("timeout_s") or 300),
+    )
 
 
 # ---------------------------------------------------------------------------

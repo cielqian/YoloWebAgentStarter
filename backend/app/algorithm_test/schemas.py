@@ -128,6 +128,7 @@ class TestImageResponse(BaseModel):
     height: int
     status: TestImageStatus
     point_id: str | None
+    normal_image_id: str | None = None
     ftp_path: str | None
     created_at: datetime
 
@@ -141,6 +142,7 @@ class TestImagePage(BaseModel):
 
 class TestImageUpdate(BaseModel):
     point_id: str | None = Field(default=None, max_length=255)
+    normal_image_id: str | None = Field(default=None, max_length=64)
 
 
 class TestUploadResponse(BaseModel):
@@ -215,6 +217,8 @@ class ServiceParseConfig(BaseModel):
     bbox_path: str = "bbox"
     bbox_format: Literal["xyxy", "xywh_topleft", "xywh_center"] = "xyxy"
     polygon_path: str | None = None
+    # 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文)
+    type_class_map: dict[str, str] = Field(default_factory=dict)
 
 
 class ServiceDeployConfig(BaseModel):
@@ -229,6 +233,8 @@ class ServiceDeployConfig(BaseModel):
     restart_policy: Literal["no", "on-failure", "always", "unless-stopped"] = "no"
     gpu_device: str | None = Field(default=None, max_length=64)
     response_mode: Literal["sync", "callback"] = "sync"
+    # 附录N 回调模式的等待超时(秒)
+    callback_timeout_s: int = Field(default=120, ge=1, le=3600)
     task_type_map: dict[str, str] = Field(default_factory=dict)
 
 

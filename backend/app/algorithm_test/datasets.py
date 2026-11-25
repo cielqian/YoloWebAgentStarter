@@ -339,9 +339,16 @@ def add_uploaded_test_images(
     return staged, duplicates
 
 
-def update_test_image(session: Session, test_dataset_id: str, image_id: str, point_id: str | None) -> TestImage:
+def update_test_image(session: Session, test_dataset_id: str, image_id: str, point_id: str | None, normal_image_id: str | None = None) -> TestImage:
     image = get_test_image_in_dataset(session, test_dataset_id, image_id)
     image.point_id = (point_id or "").strip() or None
+    if normal_image_id is not None:
+        normal = (normal_image_id or "").strip() or None
+        if normal is not None:
+            referenced = get_test_image(session, normal)
+            if referenced.test_dataset_id != test_dataset_id:
+                raise ValidationError("normal_image_not_in_dataset", "判别基准图必须属于同一测试数据集。")
+        image.normal_image_id = normal
     session.commit()
     session.refresh(image)
     return image

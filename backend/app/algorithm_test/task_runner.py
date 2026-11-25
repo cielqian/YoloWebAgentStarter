@@ -12,13 +12,14 @@ import threading
 import time
 from typing import Any
 
+from app.core.errors import ConflictError, NotFoundError, ValidationError
+
 from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.algorithm_test import deploy_service, service_invoke
 from app.algorithm_test.metrics import DetectionInput, GroundTruthInput, ImageInput, compute_metrics, latency_percentiles
 from app.core.config import Settings
-from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.models import (
     AlgorithmService,
@@ -110,6 +111,22 @@ def recover_orphaned() -> None:
             task.finished_at = utc_now()
             _unlock_dataset(session, task.test_dataset_id)
         if tasks:
+            session.commit()
+    # 附录N 回调等待中的每图结果(request_id 已落但无回调)标记超时失败
+    with factory() as session:
+        pending = list(
+            session.scalars(
+                select(AlgorithmTestImageResult).where(
+                    AlgorithmTestImageResult.request_id.is_not(None),
+                    AlgorithmTestImageResult.status == "ok",
+                )
+            )
+        )
+        for result in pending:
+            if not (result.predictions or []):
+                result.status = "call_failed"
+                result.error = "平台重启导致回调等待中断(appendix_n_callback_lost)。"
+        if pending:
             session.commit()
 
 
@@ -298,7 +315,7 @@ def _stage_images(factory: sessionmaker[Session], task_id: str) -> list[str]:
 
 
 def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Settings, task_id: str, record_id: str, image_ids: list[str], cancel_event: threading.Event) -> list[float]:
-    """running:逐张 FTP 分发(幂等) + 调用;返回成功调用的延迟列表。"""
+    """running:逐张 FTP 分发(幂等) + 调用(同步解析或附录N 回调等待);返回成功调用的延迟列表。"""
 
     latencies: list[float] = []
     total = len(image_ids)
@@ -309,6 +326,9 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
             task = get_task(session, task_id)
             dataset = session.get(TestDataset, task.test_dataset_id)
             image = session.get(TestImage, image_id)
+            snapshot = task.snapshot or {}
+            deploy_config = snapshot.get("deploy_config") or {}
+            response_mode = str(deploy_config.get("response_mode") or "sync")
             # 幂等分发:已有 ftp_path 直接跳过
             for attempt in range(3):
                 try:
@@ -325,34 +345,99 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
                 ))
                 session.commit()
                 continue
+            # 判别基准图(附录N imageNormalUrlPath):引用同数据集图片,分发后取其 FTP 路径
+            normal_url = ""
+            if image.normal_image_id:
+                normal = session.get(TestImage, image.normal_image_id)
+                if normal is not None and normal.test_dataset_id == dataset.id:
+                    try:
+                        service_invoke.ensure_image_on_ftp(settings, storage, dataset, normal)
+                        session.commit()
+                        normal_url = normal.ftp_path or ""
+                    except Exception as exc:  # noqa: BLE001 - 基准图失败不阻塞主图
+                        logger.warning("基准图 %s 分发失败:%s", image.normal_image_id, exc)
             context = service_invoke.build_call_context(
-                host=str((task.snapshot or {}).get("host") or "127.0.0.1"),
+                host=str(snapshot.get("host") or "127.0.0.1"),
                 test_dataset=dataset,
                 image=image,
-                deploy_config=(task.snapshot or {}).get("deploy_config") or {},
+                deploy_config=deploy_config,
+                settings=settings,
+                normal_url=normal_url,
             )
+            callback_event = None
+            request_id = context.get("request_id") or ""
+            result_kwargs: dict = {}
+            if response_mode == "callback":
+                from app.algorithm_test import callback_registry
+
+                callback_event = callback_registry.register(request_id)
+                # 先落 pending 记录:回调路由按 request_id 找到并更新
+                session.add(AlgorithmTestImageResult(
+                    id=new_id("air"),
+                    record_id=record_id,
+                    test_image_id=image_id,
+                    request_id=request_id,
+                    status="ok",
+                    predictions=[],
+                ))
+                session.commit()
             try:
-                http_status, latency_ms, response = service_invoke.call_service((task.snapshot or {}).get("request_config") or {}, context)
-                if http_status >= 400:
-                    detections, result_status, error_text = [], "call_failed", f"HTTP {http_status}"
+                started = time.perf_counter()
+                http_status, latency_ms, _payload = service_invoke.call_service(snapshot.get("request_config") or {}, context)
+                if response_mode == "callback":
+                    # 附录N:picAnalyse 只回 ACK;等 picAnalyseRetNotify 回调
+                    timeout_seconds = float(deploy_config.get("callback_timeout_s") or 120)
+                    if not callback_event.wait(timeout=timeout_seconds):
+                        raise ValidationError("appendix_n_callback_timeout", f"等待分析结果回调超时({timeout_seconds:.0f}s)。")
+                    with factory() as check:
+                        refreshed = check.scalar(
+                            select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id)
+                        )
+                        if refreshed is None or refreshed.status != "ok":
+                            error_text = (refreshed.error if refreshed else None) or "回调已到但结果缺失。"
+                            raise ValidationError("appendix_n_callback_failed", error_text)
+                    latencies.append((time.perf_counter() - started) * 1000)
                 else:
-                    detections = service_invoke.parse_detections((task.snapshot or {}).get("parse_config") or {}, response)
-                    result_status, error_text = "ok", None
-                    latencies.append(latency_ms)
+                    if http_status >= 400:
+                        detections, result_status, error_text = [], "call_failed", f"HTTP {http_status}"
+                    else:
+                        detections = service_invoke.parse_detections(snapshot.get("parse_config") or {}, _payload)
+                        result_status, error_text = "ok", None
+                        latencies.append(latency_ms)
+                    result_kwargs = {
+                        "status": result_status,
+                        "http_status": http_status,
+                        "error": error_text,
+                        "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
+                        "predictions": detections,
+                    }
             except ValidationError as exc:
-                http_status, latency_ms = None, None
-                detections, result_status, error_text = [], "call_failed", exc.message
-            session.add(AlgorithmTestImageResult(
-                id=new_id("air"),
-                record_id=record_id,
-                test_image_id=image_id,
-                status=result_status,
-                http_status=http_status,
-                error=error_text,
-                latency_ms=round(latency_ms, 2) if latency_ms is not None else None,
-                predictions=detections,
-            ))
-            session.commit()
+                result_kwargs = {"status": "call_failed", "error": exc.message}
+            finally:
+                if callback_event is not None:
+                    from app.algorithm_test import callback_registry
+
+                    callback_registry.discard(request_id)
+            if result_kwargs:
+                if response_mode == "callback":
+                    # pending 记录已在回调或超时中更新;仅失败路径补写
+                    if result_kwargs.get("status") == "call_failed":
+                        with factory() as fix:
+                            pending_row = fix.scalar(
+                                select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id)
+                            )
+                            if pending_row is not None:
+                                pending_row.status = "call_failed"
+                                pending_row.error = str(result_kwargs.get("error") or "")
+                                fix.commit()
+                else:
+                    session.add(AlgorithmTestImageResult(
+                        id=new_id("air"),
+                        record_id=record_id,
+                        test_image_id=image_id,
+                        **result_kwargs,
+                    ))
+                    session.commit()
         with factory() as session:
             task = session.get(AlgorithmTestTask, task_id)
             task.progress = round((index + 1) * 100.0 / total, 1)

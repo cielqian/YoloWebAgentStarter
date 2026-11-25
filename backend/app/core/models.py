@@ -645,6 +645,8 @@ class TestImage(Base, TimestampMixin):
     source_checksum: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 巡视点位 ID,任务执行时替换 {{object_id}} 占位符;可空
     point_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # 判别基准图(附录N imageNormalUrlPath):引用同数据集另一张图,可空
+    normal_image_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     # 任务 preparing 阶段上传后回填的 FTP 相对路径;空=未上传
     ftp_path: Mapped[str | None] = mapped_column(String(1024), nullable=True)
     ftp_uploaded_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
@@ -768,6 +770,8 @@ class AlgorithmTestImageResult(Base, TimestampMixin):
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     record_id: Mapped[str] = mapped_column(ForeignKey("algorithm_test_records.id", ondelete="CASCADE"), index=True, nullable=False)
     test_image_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    # 本次调用的 requestId(附录N 异步回调按它关联);同步调用为空
+    request_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     status: Mapped[str] = mapped_column(String(16), default="ok", nullable=False)
     http_status: Mapped[int | None] = mapped_column(Integer, nullable=True)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)

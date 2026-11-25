@@ -29,6 +29,9 @@ const PLACEHOLDER_HELP: Array<[string, string]> = [
   ["{{object_id}}", "测试图片的巡视点位 ID(可空)"],
   ["{{type}}", "任务类型映射(Step2 配置)"],
   ["{{request_id}}", "每次调用自动生成的 UUID"],
+  ["{{callback_host}}", "平台回调地址 IP(附录N requestHostIp)"],
+  ["{{callback_port}}", "平台回调端口(附录N requestHostPort)"],
+  ["{{image_normal_url}}", "判别基准图 URL(附录N imageNormalUrlPath,可空)"],
 ];
 
 const STATUS_TAGS: Record<string, { color: string; label: string }> = {
@@ -58,6 +61,8 @@ interface WizardValues {
   health_timeout_s: number;
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string;
+  response_mode: "sync" | "callback";
+  callback_timeout_s: number;
 }
 
 /** 算法服务管理:列表 + 两步新增向导(调用与解析 → 节点配置)+ 日志与试跑校验。 */
@@ -69,6 +74,8 @@ export function ServiceManageView() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [updateOpen, setUpdateOpen] = useState(false);
+  const [updateResult, setUpdateResult] = useState<{ status: string; message: string; algorithm_path: string } | null>(null);
   const [logTarget, setLogTarget] = useState<{ service: AlgorithmService; logs: string } | null>(null);
   const [validateTarget, setValidateTarget] = useState<AlgorithmService>();
   const [testDatasets, setTestDatasets] = useState<TestDataset[]>([]);
@@ -207,6 +214,7 @@ export function ServiceManageView() {
         <Space>
           <Typography.Text type="secondary">共 {services.length} 个服务 · {nodes.filter((node) => node.status === "online" && node.services_supported).length} 个节点可用</Typography.Text>
           <AntdButton size="small" icon={<ReloadOutlined />} disabled={busy} onClick={() => void refreshNodes()}>刷新节点</AntdButton>
+          <AntdButton size="small" disabled={busy} onClick={() => { setUpdateOpen(true); setUpdateResult(null); }}>算法更新(附录N)</AntdButton>
         </Space>
         <AntdButton type="primary" disabled={busy} onClick={() => { setWizardOpen(true); void refreshNodes(); }}>新增服务</AntdButton>
       </div>
@@ -231,6 +239,16 @@ export function ServiceManageView() {
         onCreated={async () => { setWizardOpen(false); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
         onNotify={setNotice}
         onError={setError}
+      />
+
+      <AlgorithmUpdateModal
+        open={updateOpen}
+        models={models}
+        busy={busy}
+        onClose={() => setUpdateOpen(false)}
+        onResult={setUpdateResult}
+        onError={setError}
+        result={updateResult}
       />
 
       <Drawer
@@ -352,7 +370,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           health_timeout_s: values.health_timeout_s ?? 120,
           restart_policy: values.restart_policy ?? "no",
           gpu_device: values.gpu_device?.trim() || null,
-          response_mode: "sync",
+          response_mode: values.response_mode ?? "sync",
+          callback_timeout_s: values.callback_timeout_s ?? 120,
           task_type_map: {},
         },
       });
@@ -389,6 +408,8 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
         health_timeout_s: 120,
         restart_policy: "no",
         container_port: 8000,
+        response_mode: "sync",
+        callback_timeout_s: 120,
       }}>
         {step === 0 ? (
           <>
@@ -472,6 +493,21 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             <Form.Item name="start_cmd" label="启动命令(容器内 sh -c 执行)" rules={[{ required: true, message: "请输入启动命令" }]}>
               <AntdInput placeholder="python -m uvicorn app:app --port 8000" />
             </Form.Item>
+            <Flex gap={8}>
+              <Form.Item name="response_mode" label="响应模式" tooltip="callback=附录N 异步协议:picAnalyse 只回 ACK,结果由服务回调平台的 picAnalyseRetNotify 端点">
+                <AntdSelect style={{ width: 240 }} options={[
+                  { value: "sync", label: "同步(响应体即结果)" },
+                  { value: "callback", label: "附录N 回调(异步)" },
+                ]} />
+              </Form.Item>
+              <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
+                {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
+                  <Form.Item name="callback_timeout_s" label="回调等待超时(秒)">
+                    <InputNumber min={1} max={3600} style={{ width: "100%" }} />
+                  </Form.Item>
+                ) : null}
+              </Form.Item>
+            </Flex>
             {precheck && (
               <Alert
                 type={precheck.ok ? "success" : "error"}
@@ -591,6 +627,75 @@ function ValidateModal({ service, testDatasets, onClose }: { service: AlgorithmS
         </div>
       )}
       {busy && <Spin />}
+    </Modal>
+  );
+}
+
+/** 附录N 算法更新(3.3/3.4):组包上 FTP → algorithmUpdate → 等结果回调。 */
+function AlgorithmUpdateModal({ open, models, busy, onClose, onResult, onError, result }: {
+  open: boolean;
+  models: ModelVersion[];
+  busy: boolean;
+  onClose: () => void;
+  onResult: (result: { status: string; message: string; algorithm_path: string }) => void;
+  onError: (message: string) => void;
+  result: { status: string; message: string; algorithm_path: string } | null;
+}) {
+  const [form] = Form.useForm();
+  const [pushing, setPushing] = useState(false);
+
+  const submit = async () => {
+    const values = await form.validateFields();
+    setPushing(true);
+    try {
+      const outcome = await api.pushAlgorithmUpdate({
+        model_id: values.model_id,
+        target_url: values.target_url.trim(),
+        ftp_dir: values.ftp_dir?.trim() || "/ywa-algo-update",
+        timeout_s: values.timeout_s ?? 300,
+      });
+      onResult(outcome);
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : "算法更新失败");
+    } finally {
+      setPushing(false);
+    }
+  };
+
+  return (
+    <Modal
+      title="算法更新(附录N)"
+      open={open}
+      onCancel={onClose}
+      footer={<AntdButton type="primary" loading={pushing || busy} disabled={!models.length} onClick={() => void submit()}>推送更新</AntdButton>}
+      destroyOnHidden
+    >
+      <Alert type="info" showIcon style={{ marginBottom: 12 }} title="向按国网附录N 实现的外部分析主机推送算法:模型组包上传 FTP 后发送 algorithmUpdate,等待 algorithmUpdateResult 回调。" />
+      {result && (
+        <Alert type={result.status === "success" ? "success" : result.status === "timeout" ? "warning" : "error"} showIcon style={{ marginBottom: 12 }}
+          title={result.message}
+          description={<Typography.Text type="secondary" style={{ fontSize: 12 }}>算法包:{result.algorithm_path}</Typography.Text>} />
+      )}
+      <Form form={form} layout="vertical" initialValues={{ ftp_dir: "/ywa-algo-update", timeout_s: 300 }}>
+        <Form.Item name="model_id" label="模型(仅 ONNX / OM)" rules={[{ required: true, message: "请选择模型" }]}>
+          <AntdSelect
+            placeholder={models.length ? "选择模型" : "没有可用的 ONNX/OM 模型"}
+            disabled={!models.length}
+            options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
+          />
+        </Form.Item>
+        <Form.Item name="target_url" label="分析主机地址(更新端口,附录N 默认 20013)" rules={[{ required: true, message: "请输入目标地址" }]}>
+          <AntdInput placeholder="http://10.20.1.15:20013" />
+        </Form.Item>
+        <Flex gap={8}>
+          <Form.Item name="ftp_dir" label="算法包 FTP 目录" style={{ flex: 1 }}>
+            <AntdInput placeholder="/ywa-algo-update" />
+          </Form.Item>
+          <Form.Item name="timeout_s" label="等待回调超时(秒)">
+            <InputNumber min={10} max={3600} style={{ width: "100%" }} />
+          </Form.Item>
+        </Flex>
+      </Form>
     </Modal>
   );
 }

@@ -1,0 +1,271 @@
+"""附录N 异步协议:回调模式任务、ACK 校验、回调路由、算法更新通道。"""
+
+from __future__ import annotations
+
+import io
+import threading
+import time
+
+import httpx
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.algorithm_test import callback_registry, service_invoke, task_runner
+from app.core.models import AlgorithmService, ModelVersion, TestAnnotation, TestClassLabel, TestDataset, TestImage
+from app.ftp import service as ftp_service_module
+
+
+def png_bytes(color: str = "#4477aa", size: tuple[int, int] = (100, 100)) -> bytes:
+    buffer = io.BytesIO()
+    Image.new("RGB", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+CALLBACK_BODY = {
+    "requestId": "",  # 测试时填入真实值
+    "resultList": [
+        {
+            "objectId": "p1",
+            "results": [
+                {
+                    "type": "tx_pb",
+                    "value": "1",
+                    "code": "2000",
+                    "resImageUrl": "",
+                    "pos": [{"areas": [{"x": 10, "y": 10}, {"x": 50, "y": 50}]}],
+                    "conf": 0.9123,
+                    "desc": "缺陷",
+                }
+            ],
+        }
+    ],
+}
+
+
+def _seed(client: TestClient) -> None:
+    session_factory = client.app.state.database.session_factory
+    storage = client.app.state.storage
+    task_runner.configure(session_factory, storage, client.app.state.settings)
+    with session_factory() as session:
+        from app.core.models import ClassLabel, Dataset
+
+        model_file = storage.data_dir / "model.onnx"
+        model_file.parent.mkdir(parents=True, exist_ok=True)
+        model_file.write_bytes(b"onnx")
+        train_dataset = Dataset(id="ds1", name="训练集", task_type="detect")
+        session.add(train_dataset)
+        session.flush()
+        session.add(ClassLabel(id="cls-crack", dataset_id="ds1", class_index=0, name="判别-破损", color="#22c55e"))
+        session.add(ModelVersion(
+            id="mdl1", name="crack-model", version="v3", source="exported", artifact_type="onnx",
+            format="onnx", task_type="detect", engine_type="onnxruntime", model_path=str(model_file),
+            status="active", metrics_json={}, notes="", dataset_id="ds1",
+        ))
+        session.add(TestDataset(id="tds1", name="判别测试集", task_type="detect"))
+        session.flush()
+        session.add(TestClassLabel(id="tcls-crack", test_dataset_id="tds1", class_index=0, name="判别-破损", color="#22c55e"))
+        for index in range(2):
+            storage_name, width, height = storage.write_test_image("tds1", f"timg{index}", f"IMG_{index}.png", png_bytes(), max_bytes=10 * 1024 * 1024)
+            session.add(TestImage(id=f"timg{index}", test_dataset_id="tds1", file_name=f"IMG_{index}.png", storage_name=storage_name, width=width, height=height, status="marked", point_id=f"p{index}"))
+        session.add(TestAnnotation(id="ta0", test_image_id="timg0", test_dataset_id="tds1", test_class_id="tcls-crack", type="bbox", x=10, y=10, width=40, height=40, source="manual", sort_order=0))
+        session.add(AlgorithmService(
+            id="asvc1", name="gw-analyse-host", model_id="mdl1", node_id="node-1", host="127.0.0.1", port=20011, status="running",
+            request_config={
+                "method": "POST", "url_template": "http://{{host}}:20011/picAnalyse",
+                "headers": {"Content-Type": "application/json;charset=UTF-8"},
+                "body_template": {
+                    "requestHostIp": "{{callback_host}}",
+                    "requestHostPort": "{{callback_port}}",
+                    "requestId": "{{request_id}}",
+                    "objectList": [{"objectId": "{{object_id}}", "typeList": ["{{type}}"], "imageUrlList": ["{{image_url}}"]}],
+                },
+            },
+            parse_config={"root_path": "$", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy", "type_class_map": {"tx_pb": "判别-破损"}},
+            deploy_config={"base_image": "i", "start_cmd": "x", "container_name": "c", "container_port": 8000, "host_port": 20011, "health_timeout_s": 5, "restart_policy": "no", "response_mode": "callback", "callback_timeout_s": 10, "task_type_map": {"detect": "tx_pb"}},
+        ))
+        session.commit()
+
+
+def _patch_invocation(monkeypatch, requests_seen: list[dict], client: TestClient) -> None:
+    """打桩:FTP 直接回填;picAnalyse 服务应答 {code:200} 并发起异步回调线程。"""
+
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
+
+    def fake_ensure(settings, storage, test_dataset, image):
+        if not image.ftp_path:
+            image.ftp_path = f"/ywa-test/{test_dataset.id}/{image.storage_name}"
+        return image.ftp_path
+
+    monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)
+
+    def fake_call(request_config, context, *, timeout=30.0):
+        requests_seen.append({"url": request_config["url_template"], "context": dict(context), "body_keys": list((request_config.get("body_template") or {}).keys())})
+        request_id = context["request_id"]
+        # 模拟分析主机:先 ACK,后台线程延迟回调平台(经 TestClient 而非真实网络)
+        def deliver() -> None:
+            time.sleep(0.3)
+            body = dict(CALLBACK_BODY)
+            body["requestId"] = request_id
+            client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json=body)
+        threading.Thread(target=deliver, daemon=True).start()
+        return 200, 12.0, {"code": 200}
+
+    monkeypatch.setattr(service_invoke, "call_service", fake_call)
+
+
+def _wait_status(client: TestClient, task_id: str, expected: set[str], timeout: float = 25.0) -> dict:
+    deadline = time.monotonic() + timeout
+    payload = {}
+    while time.monotonic() < deadline:
+        payload = client.get(f"/api/algorithm-test/tasks/{task_id}").json()
+        if payload.get("status") in expected:
+            return payload
+        time.sleep(0.3)
+    return payload
+
+
+def test_callback_mode_task_end_to_end(client: TestClient, monkeypatch) -> None:
+    _seed(client)
+    requests_seen: list[dict] = []
+    _patch_invocation(monkeypatch, requests_seen, client)
+
+    response = client.post("/api/algorithm-test/tasks", json={"name": "附录N回调", "service_id": "asvc1", "test_dataset_id": "tds1"})
+    assert response.status_code == 201, response.text
+    payload = _wait_status(client, response.json()["id"], {"completed", "failed"})
+    assert payload["status"] == "completed", payload.get("error_message")
+
+    # 请求体占位符:回调地址已注入
+    first = requests_seen[0]
+    assert first["context"]["callback_host"] in ("127.0.0.1", "testserver", "localhost")
+    assert "callback_port" in first["context"]
+    assert first["context"]["type"] == "tx_pb"
+    assert first["context"]["image_url"].startswith("/ywa-test/tds1/")
+
+    records = client.get("/api/algorithm-test/records").json()
+    record = client.get(f"/api/algorithm-test/records/{records[0]['id']}").json()
+    metrics = record["metrics_auto"]
+    # 回调解析:type 映射为类别名,两点 pos → bbox [10,10,40,40] 与 GT 命中
+    assert metrics["overall"]["tp"] >= 1
+    images = client.get(f"/api/algorithm-test/records/{records[0]['id']}/images").json()
+    ok_items = [item for item in images["items"] if item["status"] == "ok"]
+    assert ok_items and ok_items[0]["predictions"]
+    first_pred = ok_items[0]["predictions"][0]
+    assert first_pred["label"] == "判别-破损"
+    assert first_pred["bbox"] == [10.0, 10.0, 40.0, 40.0]
+    assert callback_registry.pending_count() == 0
+
+
+def test_callback_timeout_marks_failed(client: TestClient, monkeypatch) -> None:
+    _seed(client)
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
+
+    def fake_ensure(settings, storage, test_dataset, image):
+        if not image.ftp_path:
+            image.ftp_path = f"/ywa-test/{test_dataset.id}/{image.storage_name}"
+        return image.ftp_path
+
+    monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)
+    # 只 ACK 不回调 → 超时
+    monkeypatch.setattr(service_invoke, "call_service", lambda request_config, context, *, timeout=30.0: (200, 5.0, {"code": 200}))
+
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        service = session.get(AlgorithmService, "asvc1")
+        service.deploy_config = dict(service.deploy_config, callback_timeout_s=1)
+        session.commit()
+
+    response = client.post("/api/algorithm-test/tasks", json={"name": "回调超时", "service_id": "asvc1", "test_dataset_id": "tds1"})
+    payload = _wait_status(client, response.json()["id"], {"completed", "failed"})
+    assert payload["status"] == "completed"  # 单图失败不阻断任务
+    records = client.get("/api/algorithm-test/records").json()
+    images = client.get(f"/api/algorithm-test/records/{records[0]['id']}/images").json()
+    assert all(item["status"] == "call_failed" and "回调超时" in (item["error"] or "") for item in images["items"])
+
+
+def test_ack_code_rejection(client: TestClient, monkeypatch) -> None:
+    """picAnalyse 应答 body code=500 → 请求被拒(附录N 表N.4)。"""
+
+    class _Response:
+        status_code = 200
+
+        def json(self):
+            return {"code": 500}
+
+    class _Client:
+        def __init__(self, **kwargs): pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, url, json=None, headers=None):
+            return _Response()
+
+    monkeypatch.setattr(httpx, "Client", _Client)
+    from app.core.errors import ValidationError
+
+    try:
+        service_invoke.call_service({"method": "POST", "url_template": "http://x/y", "headers": {}, "body_template": {}}, {"host": "x"})
+        raise SystemExit("应被 ACK code 拒绝")
+    except ValidationError as exc:
+        assert exc.error_code == "algorithm_service_ack_rejected"
+
+
+def test_callback_route_unknown_request(client: TestClient) -> None:
+    response = client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={"requestId": "nope", "resultList": []})
+    assert response.status_code == 200 and response.json()["code"] == 400
+    missing = client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={})
+    assert missing.json()["code"] == 400
+
+
+def test_algorithm_update_round_trip(client: TestClient, monkeypatch) -> None:
+    """算法更新(3.3/3.4):组包上 FTP → 发请求 → 回调成功。"""
+
+    _seed(client)
+    import zipfile as zf
+    from pathlib import Path
+
+    uploads: list[tuple[str, str]] = []
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: uploads.append((directory, name)))
+    source_root = client.app.state.storage.data_dir / "serving"
+    (source_root / "common_service_onnx").mkdir(parents=True, exist_ok=True)
+    (source_root / "common_service_onnx" / "inferencer_mapping.json").write_text("{}", encoding="utf-8")
+    from dataclasses import replace
+
+    client.app.state.settings = replace(client.app.state.settings, algorithm_deploy_source_dir=source_root)
+
+    sent: list[dict] = []
+
+    def fake_post(url, json=None, timeout=None):
+        sent.append({"url": url, "body": json})
+        # 模拟分析主机:回 ACK 并回调成功结果(经 TestClient)
+        def deliver() -> None:
+            time.sleep(0.2)
+            client.post("/api/algorithm-test/callback/algorithmUpdateResult", json={"requestId": json["requestId"], "result": "1"})
+        threading.Thread(target=deliver, daemon=True).start()
+        return type("R", (), {"status_code": 200, "json": lambda self: {"code": 200}})()
+
+    monkeypatch.setattr("app.algorithm_test.algorithm_update.httpx.post", fake_post)
+
+    response = client.post("/api/algorithm-test/appendix-n/algorithm-update", json={"model_id": "mdl1", "target_url": "http://10.20.1.15:20013", "ftp_dir": "/ywa-algo-update"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["status"] == "success", body
+    # 请求体符合表N.10:回调 IP/端口 + requestId + algorithmPath(FTP)
+    assert sent[0]["url"] == "http://10.20.1.15:20013/algorithmUpdate"
+    assert set(sent[0]["body"]) == {"requestHostIp", "requestHostPort", "requestId", "algorithmPath"}
+    assert uploads and uploads[0][0] == "/ywa-algo-update" and uploads[0][1].endswith(".zip")
+
+
+def test_normal_image_validation(client: TestClient) -> None:
+    """判别基准图:可设置,且必须同数据集。"""
+
+    _seed(client)
+    response = client.patch("/api/algorithm-test/datasets/tds1/images/timg0", json={"point_id": "p1", "normal_image_id": "timg1"})
+    assert response.status_code == 200
+    assert response.json()["normal_image_id"] == "timg1"
+    # 跨数据集引用被拒
+    response = client.patch("/api/algorithm-test/datasets/tds1/images/timg0", json={"normal_image_id": "missing"})
+    assert response.status_code == 404
