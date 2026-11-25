@@ -968,8 +968,10 @@ def test_async_import_from_ftp_directory(client, monkeypatch):
 
     tree = _ftp_tree_fixture()
 
-    def fake_tree(self, path, *, recursive, max_bytes, max_files=None, on_progress=None):
+    def fake_tree(self, path, *, recursive, max_bytes, max_files=None, on_progress=None, on_scan=None):
         assert recursive is True
+        if on_scan is not None:
+            on_scan(len(tree), 1)
         return dict(tree), False, 0
 
     monkeypatch.setattr(FtpService, "fetch_yolo_tree", fake_tree)

@@ -118,15 +118,20 @@ def run_async_merge(
 
 
 def recover_interrupted_imports(session_factory: sessionmaker[Session]) -> None:
-    """服务重启后清理中断的合并任务（线程已丢失）。"""
+    """服务重启后清理中断的合并/导入任务（线程已丢失）。"""
     from app.core.models import Dataset as DatasetModel
 
     with session_factory() as session:
-        datasets = list(session.scalars(select(DatasetModel).where(DatasetModel.import_state == "merging")))
-        for dataset in datasets:
+        merging = list(session.scalars(select(DatasetModel).where(DatasetModel.import_state == "merging")))
+        for dataset in merging:
             dataset.import_state = "merge_failed"
             dataset.import_message = "服务重启导致合并中断，请重新上传压缩包。"
-        if datasets:
+        # importing 同样会因重启丢线程:不清理会永远挂在进度条上
+        importing = list(session.scalars(select(DatasetModel).where(DatasetModel.import_state == "importing")))
+        for dataset in importing:
+            dataset.import_state = "failed"
+            dataset.import_message = "服务重启导致导入中断，请重新发起 FTP 同步。"
+        if merging or importing:
             session.commit()
 
 def _cleanup_cancel(dataset_id: str) -> None:
@@ -156,6 +161,19 @@ def run_async_import(
     def job() -> None:
         create = DatasetCreate(name=name, description=description, task_type=task_type)
         limits = _import_limits(settings)
+        # 进度写节流:回调按块/文件触发,逐次写库会把 SQLite 拖成写风暴;≥500ms/2% 才落一次
+        last_write = {"monotonic": 0.0, "percent": -1.0}
+
+        def throttled_update(percent: float, **fields: object) -> None:
+            import time as _time
+
+            now = _time.monotonic()
+            if now - last_write["monotonic"] < 0.5 and percent < 100.0 and abs(percent - last_write["percent"]) < 2.0:
+                return
+            last_write["monotonic"] = now
+            last_write["percent"] = percent
+            _update(session_factory, dataset_id, import_progress=round(percent, 1), **fields)
+
         try:
             payload = content
             if ftp_path is not None and payload is None:
@@ -167,17 +185,30 @@ def run_async_import(
                             raise ValidationError("import_cancelled", "导入已停止。")
                         fraction = received / total if total else 0.0
                         percent = _DOWNLOAD_PROGRESS_SPAN[0] + (_DOWNLOAD_PROGRESS_SPAN[1] - _DOWNLOAD_PROGRESS_SPAN[0]) * fraction
-                        _update(session_factory, dataset_id, import_progress=round(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]), 1))
+                        throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]))
 
                     _update(session_factory, dataset_id, import_progress=_DOWNLOAD_PROGRESS_SPAN[0], import_message="正在从 FTP 下载压缩包…")
                     _, payload = FtpService(settings).download_with_progress(ftp_path, on_progress)
                 else:
-                    from app.api.routers.datasets import _ftp_yolo_payload
+                    scan_total = {"files": 0}
+
+                    def on_scan(found: int, scanned_dirs: int) -> None:
+                        # 扫描阶段(2%~5% 心跳):大目录 LIST 慢,无反馈会被当成卡死
+                        if cancel_event.is_set():
+                            raise ValidationError("import_cancelled", "导入已停止。")
+                        scan_total["files"] = max(scan_total["files"], found)
+                        percent = _DOWNLOAD_PROGRESS_SPAN[0] + min(scanned_dirs / 200.0, 1.0) * 3.0
+                        throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[0] + 3.0), import_message=f"正在扫描 FTP 目录:已列 {scanned_dirs} 个目录,发现 {found} 个文件…")
+
+                    def tree_progress(done: int, _skipped: int) -> None:
+                        # 下载阶段(5%~80%):分母用扫描所得文件总数
+                        if cancel_event.is_set():
+                            raise ValidationError("import_cancelled", "导入已停止。")
+                        denominator = max(scan_total["files"], 1)
+                        percent = (_DOWNLOAD_PROGRESS_SPAN[0] + 3.0) + (_DOWNLOAD_PROGRESS_SPAN[1] - _DOWNLOAD_PROGRESS_SPAN[0] - 3.0) * min(done / denominator, 1.0)
+                        throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]), import_message=f"正在下载 FTP 文件:{done}/{denominator}…")
 
                     _update(session_factory, dataset_id, import_progress=_DOWNLOAD_PROGRESS_SPAN[0], import_message="正在从 FTP 采集目录…")
-
-                    def tree_progress(done: int, skipped: int) -> None:
-                        _update(session_factory, dataset_id, import_progress=round(_DOWNLOAD_PROGRESS_SPAN[1] * min(done / max(settings.max_yolo_archive_members, 1), 1.0), 1))
 
                     tree, truncated, _skipped = FtpService(settings).fetch_yolo_tree(
                         ftp_path,
@@ -185,6 +216,7 @@ def run_async_import(
                         max_bytes=settings.max_yolo_archive_member_bytes,
                         max_files=settings.max_yolo_archive_members,
                         on_progress=tree_progress,
+                        on_scan=on_scan,
                     )
                     if truncated:
                         raise ValidationError("ftp_dir_too_many_files", f"目录文件数超过 {settings.max_yolo_archive_members} 上限。")
