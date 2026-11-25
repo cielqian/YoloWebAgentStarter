@@ -474,6 +474,11 @@ export const api = {
   validateAlgorithmService: (serviceId: string, payload: { test_dataset_id: string; image_id: string; confidence?: number; iou?: number }) =>
     request<ServiceValidateResult>(`/api/algorithm-test/services/${serviceId}/validate`, json(payload)),
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
+  createDeployNode: (name: string, url: string, token: string) =>
+    request<TrainingNode>("/api/algorithm-test/deploy/nodes", json({ name, url, token, enabled: true })),
+  deleteDeployNode: (nodeId: string) => request<void>(`/api/algorithm-test/deploy/nodes/${nodeId}`, { method: "DELETE" }),
+  testDeployNode: (url: string, token: string) =>
+    request<TrainingNodeTestResult>("/api/algorithm-test/deploy/nodes/test", json({ url, token })),
   createTestTask: (payload: { name: string; service_id: string; test_dataset_id: string; confidence: number; iou: number; warmup_discard?: number }) =>
     request<TestTask>("/api/algorithm-test/tasks", json(payload)),
   listTestTasks: (status?: string) => request<TestTask[]>(`/api/algorithm-test/tasks${status ? `?status=${status}` : ""}`),

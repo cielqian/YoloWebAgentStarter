@@ -309,6 +309,12 @@ class SettingsService:
     def list_om_nodes_out(self) -> list[dict]:
         return self._nodes_out("om_convert_nodes")
 
+    def list_deploy_nodes(self) -> list[dict]:
+        return self._nodes("algorithm_deploy_nodes")
+
+    def list_deploy_nodes_out(self) -> list[dict]:
+        return self._nodes_out("algorithm_deploy_nodes")
+
     def _nodes(self, key: str) -> list[dict]:
         nodes = self._read().get(key)
         return [item for item in nodes if isinstance(item, dict)] if isinstance(nodes, list) else []
@@ -330,6 +336,9 @@ class SettingsService:
 
     def add_om_node(self, payload) -> dict:
         return self._add_node("om_convert_nodes", payload)
+
+    def add_deploy_node(self, payload) -> dict:
+        return self._add_node("algorithm_deploy_nodes", payload)
 
     def _add_node(self, key: str, payload) -> dict:
         url = payload.url.strip().rstrip("/")
@@ -357,6 +366,9 @@ class SettingsService:
 
     def delete_om_node(self, node_id: str) -> None:
         self._delete_node("om_convert_nodes", node_id)
+
+    def delete_deploy_node(self, node_id: str) -> None:
+        self._delete_node("algorithm_deploy_nodes", node_id)
 
     def _delete_node(self, key: str, node_id: str) -> None:
         data = self._read()

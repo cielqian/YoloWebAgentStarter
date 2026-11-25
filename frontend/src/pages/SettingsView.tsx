@@ -143,9 +143,13 @@ const copy = {
     nodesEmpty: "还没有注册训练节点。在算力服务器上启动 compute-agent 后，在这里添加。",
     agentTrainingTab: "训练节点",
     agentOmTab: "OM 转换节点",
+    agentDeployTab: "算法服务节点",
     omNodesTitle: "OM 转换节点",
     omNodesSubtitle: "注册部署了 compute-agent 的华为昇腾服务器（需 CANN 环境，atc 命令可用）。模型库中 ONNX 模型的「转OM」从这里选择节点。",
     omNodesEmpty: "还没有 OM 转换节点。在昇腾服务器的 CANN 环境下启动 compute-agent 后，在这里添加。",
+    deployNodesTitle: "算法服务节点",
+    deployNodesSubtitle: "用于算法测试模块部署容器化算法服务（需 compute-agent v0.5.0+，Docker 可用）。测试任务会真实调用这些节点上的服务。",
+    deployNodesEmpty: "还没有算法服务节点。在测试服务器的 Docker 环境下启动 compute-agent 后，在这里添加。",
     nodesRegistered: "{count} 个节点",
     nodeAdded: "节点已添加",
     nodeDeleted: "节点已删除",
@@ -299,9 +303,13 @@ const copy = {
     nodesEmpty: "No training nodes yet. Start compute-agent on a server and add it here.",
     agentTrainingTab: "Training nodes",
     agentOmTab: "ATC convert nodes",
+    agentDeployTab: "Algorithm service nodes",
     omNodesTitle: "ATC convert nodes",
     omNodesSubtitle: "Ascend servers running compute-agent with CANN (atc available). Pick them when converting ONNX to OM in the model library.",
     omNodesEmpty: "No ATC convert nodes yet. Start compute-agent inside CANN env on the Ascend server, then add it here.",
+    deployNodesTitle: "Algorithm service nodes",
+    deployNodesSubtitle: "Servers for containerized algorithm services in the algorithm test module (compute-agent v0.5.0+, Docker available). Test tasks call the services on these nodes.",
+    deployNodesEmpty: "No algorithm service nodes yet. Start compute-agent with Docker on the test server, then add it here.",
     nodesRegistered: "{count} nodes",
     nodeAdded: "Node added",
     nodeDeleted: "Node deleted",
@@ -969,15 +977,16 @@ function formatWeightTime(value: string): string {
 }
 
 function AgentNodesPanel({ text }: { text: SettingsText }) {
-  const [mode, setMode] = useState<"training" | "om">("training");
+  const [mode, setMode] = useState<"training" | "om" | "deploy">("training");
   return (
     <>
       <Segmented
         value={mode}
-        onChange={(next) => setMode(next as "training" | "om")}
+        onChange={(next) => setMode(next as "training" | "om" | "deploy")}
         options={[
           { value: "training", label: text.agentTrainingTab },
           { value: "om", label: text.agentOmTab },
+          { value: "deploy", label: text.agentDeployTab },
         ]}
         style={{ marginBottom: 16 }}
       />
@@ -986,7 +995,7 @@ function AgentNodesPanel({ text }: { text: SettingsText }) {
   );
 }
 
-function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsText }) {
+function NodesPanel({ kind, text }: { kind: "training" | "om" | "deploy"; text: SettingsText }) {
   const [form, setForm] = useState<NodeFormState>({ name: "", url: "", token: "" });
   const [nodes, setNodes] = useState<TrainingNode[]>([]);
   const [statuses, setStatuses] = useState<Record<string, TrainingNodeStatus>>({});
@@ -1002,10 +1011,19 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
         const [list, devices] = await Promise.all([api.listTrainingNodes(), api.listTrainingDevices()]);
         setNodes(list);
         setStatuses(Object.fromEntries((devices.nodes ?? []).map((node) => [node.id, node])));
-      } else {
+      } else if (kind === "om") {
         const [list, omStatuses] = await Promise.all([api.listOmNodes(), api.listOmNodeStatuses().catch(() => [])]);
         setNodes(list);
         setStatuses(Object.fromEntries(omStatuses.map((node) => [node.id, node])));
+      } else {
+        const list = await api.listDeployNodes();
+        setNodes(list.map((node) => ({ id: node.id, name: node.name, url: node.url, token_configured: Boolean(node.token_configured), enabled: node.enabled ?? true })));
+        setStatuses(Object.fromEntries(list.map((node) => [node.id, {
+          id: node.id, name: node.name, url: node.url, enabled: node.enabled ?? true,
+          status: node.status === "online" ? "online" : "offline",
+          agent_version: null, device_count: 0,
+          error: node.status === "online" ? (node.services_supported ? "支持算法服务部署" : "agent 版本过旧") : node.error,
+        }])));
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : text.error);
@@ -1027,7 +1045,8 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
     setMessage("");
     try {
       if (kind === "training") await api.createTrainingNode(form.name.trim(), form.url.trim(), form.token.trim());
-      else await api.createOmNode(form.name.trim(), form.url.trim(), form.token.trim());
+      else if (kind === "om") await api.createOmNode(form.name.trim(), form.url.trim(), form.token.trim());
+      else await api.createDeployNode(form.name.trim(), form.url.trim(), form.token.trim());
       setForm({ name: "", url: "", token: "" });
       setMessage(text.nodeAdded);
       await reload();
@@ -1046,7 +1065,9 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
     try {
       const result = kind === "training"
         ? await api.testTrainingNode(form.url.trim(), form.token.trim())
-        : await api.testOmNode(form.url.trim(), form.token.trim());
+        : kind === "om"
+          ? await api.testOmNode(form.url.trim(), form.token.trim())
+          : await api.testDeployNode(form.url.trim(), form.token.trim());
       if (result.ok) {
         setMessage(kind === "training"
           ? text.nodeTestOk.replace("{hostname}", result.hostname ?? "-").replace("{count}", String(result.device_count)).replace("{types}", result.device_types.join(", "))
@@ -1066,7 +1087,8 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
     setMessage("");
     try {
       if (kind === "training") await api.deleteTrainingNode(nodeId);
-      else await api.deleteOmNode(nodeId);
+      else if (kind === "om") await api.deleteOmNode(nodeId);
+      else await api.deleteDeployNode(nodeId);
       setMessage(text.nodeDeleted);
       await reload();
     } catch (reason) {
@@ -1089,7 +1111,11 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
                   <strong>{node.name}</strong>
                   <small>{node.url}{node.token_configured ? " · 🔑" : ""}</small>
                   {status ? (
-                    <small>{status.status === "online" ? `在线 · agent v${status.agent_version ?? "?"} · ${status.device_count} 个设备` : `不可达：${status.error ?? ""}`}</small>
+                    <small>{status.status === "online"
+                      ? (kind === "deploy"
+                          ? `在线 · ${status.error ?? "支持算法服务部署"}`
+                          : `在线 · agent v${status.agent_version ?? "?"} · ${status.device_count} 个设备`)
+                      : `不可达：${status.error ?? ""}`}</small>
                   ) : null}
                 </div>
                 <span className={`status ${status?.status === "online" ? "ready" : "disabled"}`}>
@@ -1103,7 +1129,7 @@ function NodesPanel({ kind, text }: { kind: "training" | "om"; text: SettingsTex
           })}
         </div>
       ) : (
-        <p className="muted">{kind === "training" ? text.nodesEmpty : text.omNodesEmpty}</p>
+        <p className="muted">{kind === "training" ? text.nodesEmpty : kind === "om" ? text.omNodesEmpty : text.deployNodesEmpty}</p>
       )}
       <form className="training-node-form" onSubmit={(event) => void add(event)}>
         <label>

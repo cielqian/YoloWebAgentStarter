@@ -43,6 +43,7 @@ from app.algorithm_test.schemas import (
 from app.algorithm_test import task_runner
 from app.algorithm_test import review as test_review
 from app.core.models import AlgorithmTestRecord, AlgorithmTestTask
+from app.settings.schemas import TrainingNodeCreate, TrainingNodeTestRequest
 
 router = APIRouter(prefix="/algorithm-test", tags=["algorithm-test"])
 # 图片文件/缩略图独立前缀:路径短、无鉴权耦合,与数据集 file_router 同套路。
@@ -360,17 +361,25 @@ def validate_service(
 
 @router.get("/deploy/nodes")
 def list_deploy_nodes(settings: Settings = Depends(get_settings)):
-    """可部署节点:在线状态 + services_supported + 已占端口(平台侧)。"""
+    """算法服务节点(独立配置列表):配置 + 在线状态 + services_supported。"""
 
     from app.settings.service import SettingsService
-    from sqlalchemy import select as sa_select
-    from app.core.models import AlgorithmService as AlgorithmServiceModel
 
     nodes_out: list[dict] = []
-    for node in SettingsService(settings).list_training_nodes():
+    for node in SettingsService(settings).list_deploy_nodes():
+        info: dict = {
+            "id": node.get("id"),
+            "name": node.get("name"),
+            "url": node.get("url"),
+            "token_configured": bool(str(node.get("token") or "").strip()),
+            "enabled": bool(node.get("enabled", True)),
+            "status": "offline",
+            "services_supported": False,
+        }
         if not node.get("enabled", True):
+            info["error"] = "节点已停用。"
+            nodes_out.append(info)
             continue
-        info: dict = {"id": node.get("id"), "name": node.get("name"), "url": node.get("url"), "status": "offline", "services_supported": False, "devices": []}
         try:
             deploy_service.check_node_services(node)
             info["services_supported"] = True
@@ -379,6 +388,36 @@ def list_deploy_nodes(settings: Settings = Depends(get_settings)):
             info["error"] = str(exc)
         nodes_out.append(info)
     return nodes_out
+
+
+@router.post("/deploy/nodes", status_code=201)
+def add_deploy_node(payload: TrainingNodeCreate, settings: Settings = Depends(get_settings)):
+    from app.settings.schemas import TrainingNodeOut
+    from app.settings.service import SettingsService
+
+    return TrainingNodeOut(**SettingsService(settings).add_deploy_node(payload))
+
+
+@router.delete("/deploy/nodes/{node_id}", status_code=204, response_class=Response, response_model=None)
+def delete_deploy_node(node_id: str, settings: Settings = Depends(get_settings)) -> None:
+    from app.settings.service import SettingsService
+
+    SettingsService(settings).delete_deploy_node(node_id)
+
+
+@router.post("/deploy/nodes/test")
+def test_deploy_node(payload: TrainingNodeTestRequest, settings: Settings = Depends(get_settings)):
+    """连接测试:probe + /health 的 services_supported 检查(需 compute-agent v0.5.0+)。"""
+
+    from app.settings.schemas import TrainingNodeTestResult
+
+    if not payload.url.lower().startswith(("http://", "https://")):
+        return TrainingNodeTestResult(ok=False, message="节点地址必须以 http:// 或 https:// 开头。")
+    try:
+        deploy_service.check_node_services({"url": payload.url, "token": payload.token})
+        return TrainingNodeTestResult(ok=True, message="连接成功 · 支持算法服务部署(/services 可用)")
+    except Exception as exc:  # noqa: BLE001
+        return TrainingNodeTestResult(ok=False, message=str(exc))
 
 
 # ---------------------------------------------------------------------------

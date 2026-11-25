@@ -41,7 +41,9 @@ def get_service(session: Session, service_id: str) -> AlgorithmService:
 
 
 def find_node(settings: Settings, node_id: str) -> dict[str, Any]:
-    node = next((item for item in SettingsService(settings).list_training_nodes() if item.get("id") == node_id), None)
+    """算法服务部署节点:独立的「Agent 配置-算法服务节点」列表(settings.json algorithm_deploy_nodes)。"""
+
+    node = next((item for item in SettingsService(settings).list_deploy_nodes() if item.get("id") == node_id), None)
     if node is None:
         raise NotFoundError("deploy_node_not_found", "Target agent node was not found.")
     return node

@@ -95,10 +95,10 @@ def _configure_settings(client: TestClient, tmp_path: Path, monkeypatch) -> None
 
 
 def _add_node(client: TestClient, monkeypatch) -> str:
-    """注册一个训练节点(monkeypatch 掉 SettingsService 的节点读写,避免真实配置文件)。"""
+    """注册一个算法服务节点(monkeypatch 掉 SettingsService 的节点读取,避免真实配置文件)。"""
 
     monkeypatch.setattr(
-        "app.algorithm_test.deploy_service.SettingsService.list_training_nodes",
+        "app.algorithm_test.deploy_service.SettingsService.list_deploy_nodes",
         lambda self: [{"id": "node-1", "name": "node-01", "url": "http://127.0.0.1:18010", "token": "", "enabled": True}],
     )
     return "node-1"
@@ -261,3 +261,38 @@ def test_ensure_image_on_ftp_is_idempotent(client: TestClient, seeded, tmp_path:
         second = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, test_dataset, image)
     assert first == second and first.startswith("/ywa-test/tds1/")
     assert len(calls) == 1
+
+
+def test_deploy_nodes_crud(client: TestClient, monkeypatch) -> None:
+    """算法服务节点在独立配置列表上 CRUD,与训练节点互不影响。"""
+
+    # 添加(在线检查失败也允许保存,只标 offline)
+    response = client.post("/api/algorithm-test/deploy/nodes", json={"name": "test-node", "url": "http://127.0.0.1:18010", "token": "", "enabled": True})
+    assert response.status_code == 201, response.text
+    node = response.json()
+    assert node["name"] == "test-node"
+
+    listed = client.get("/api/algorithm-test/deploy/nodes").json()
+    assert any(item["id"] == node["id"] for item in listed)
+    target = next(item for item in listed if item["id"] == node["id"])
+    assert target["status"] == "offline"  # 本地无 agent
+    assert target["token_configured"] is False
+
+    # 训练节点列表不受影响
+    training = client.get("/api/training/nodes").json()
+    assert all(item["id"] != node["id"] for item in training)
+
+    # 重复地址拒绝
+    duplicate = client.post("/api/algorithm-test/deploy/nodes", json={"name": "dup", "url": "http://127.0.0.1:18010", "token": "", "enabled": True})
+    assert duplicate.status_code == 409
+
+    # 测试连接(不可达 → ok=False 而非报错)
+    test_result = client.post("/api/algorithm-test/deploy/nodes/test", json={"url": "http://127.0.0.1:1", "token": ""})
+    assert test_result.status_code == 200
+    assert test_result.json()["ok"] is False
+
+    # 非法 URL
+    assert client.post("/api/algorithm-test/deploy/nodes/test", json={"url": "ftp://x", "token": ""}).json()["ok"] is False
+
+    assert client.delete(f"/api/algorithm-test/deploy/nodes/{node['id']}").status_code == 204
+    assert client.get("/api/algorithm-test/deploy/nodes").json() == []

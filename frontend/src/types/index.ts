@@ -568,6 +568,8 @@ export interface DeployNode {
   id: string;
   name: string;
   url: string;
+  token_configured?: boolean;
+  enabled?: boolean;
   status: "online" | "offline";
   services_supported: boolean;
   error?: string;
