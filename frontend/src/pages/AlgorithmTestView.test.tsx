@@ -180,6 +180,20 @@ describe("AlgorithmTestView 测试数据集管理", () => {
     expect(container!.textContent).toContain("IMG_0430.jpg");
   });
 
+  it("标注页点「返回测试数据集」回到列表(旧闭包不再把视图切回标注)", async () => {
+    render();
+    await act(async () => {});
+    clickByText(container!.querySelectorAll("button"), "在线标注");
+    await act(async () => {});
+    expect(container!.textContent).toContain("预期结果标记");
+    clickByText(container!.querySelectorAll("button"), "返回测试数据集");
+    await act(async () => {});
+    await act(async () => {});
+    expect(container!.textContent).toContain("测试数据集");
+    expect(container!.textContent).toContain("共 1 个测试数据集");
+    expect(container!.textContent).not.toContain("预期结果标记");
+  });
+
   it("FTP 同步:浏览目录选 zip 提交调用 createTestDatasetFromFtp", async () => {
     apiMocks.createTestDatasetFromFtp.mockResolvedValue({ ...dataset, id: "tds-3", source: "ftp", import_state: "importing" });
     render();

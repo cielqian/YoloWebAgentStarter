@@ -123,11 +123,14 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
   const refreshDatasets = useCallback(async () => {
     const items = await api.listTestDatasets();
     setDatasets(items);
-    if (mode.kind === "annotation") {
-      const current = items.find((item) => item.id === mode.dataset.id);
-      if (current) setMode({ kind: "annotation", dataset: current, image: mode.image });
-    }
-  }, [mode]);
+    // 函数式更新:标注态只同步 dataset 元数据(计数等);绝不能依赖闭包里的 mode,
+    // 否则 backToList 先 setMode(list) 后会被这里的旧闭包切回标注页(返回失效)
+    setMode((current) =>
+      current.kind === "annotation"
+        ? { ...current, dataset: items.find((item) => item.id === current.dataset.id) ?? current.dataset }
+        : current,
+    );
+  }, []);
 
   useEffect(() => {
     void run(async () => { await refreshDatasets(); });
