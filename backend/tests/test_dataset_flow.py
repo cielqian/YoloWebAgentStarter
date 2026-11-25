@@ -989,7 +989,7 @@ def test_merge_from_ftp_directory_into_existing(client, monkeypatch):
     from app.ftp.service import FtpService
 
     tree = _ftp_tree_fixture()
-    monkeypatch.setattr(FtpService, "fetch_yolo_tree", lambda self, path, *, recursive, max_bytes, max_files=None, on_progress=None: (dict(tree), False, 0))
+    monkeypatch.setattr(FtpService, "fetch_yolo_tree", lambda self, path, *, recursive, max_bytes, max_files=None, on_progress=None, on_scan=None: (dict(tree), False, 0))
 
     dataset_id = create_dataset(client)
     started = client.post(

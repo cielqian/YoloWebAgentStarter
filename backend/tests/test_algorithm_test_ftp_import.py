@@ -86,7 +86,7 @@ def test_from_ftp_endpoint_creates_placeholder_and_runs(client: TestClient) -> N
     import app.api.routers.datasets as datasets_router
 
     original = datasets_router._ftp_yolo_payload
-    datasets_router._ftp_yolo_payload = lambda settings, p: payload
+    datasets_router._ftp_yolo_payload = lambda settings, p, progress=None, scan=None: payload
     try:
         response = client.post(
             "/api/algorithm-test/datasets/from-ftp",

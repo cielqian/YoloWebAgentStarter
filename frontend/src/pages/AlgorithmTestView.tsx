@@ -421,7 +421,6 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
         item.import_state === "importing" ? (
           <div style={{ width: 150 }}>
             <Progress percent={Math.round(item.import_progress)} size="small" status="active" />
-            <AntdButton type="link" size="small" danger disabled={busy} onClick={() => void stopImport(item)}>停止导入</AntdButton>
           </div>
         ) : item.import_state === "failed" ? (
           <Tooltip title={item.import_message ?? "未知错误"}><AntdTag color="red">导入失败</AntdTag></Tooltip>
@@ -439,15 +438,20 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       title: "操作",
       key: "actions",
       width: 240,
-      render: (_, item) => (
-        <Space size={4}>
-          <AntdButton type="link" size="small" disabled={busy || item.import_state === "importing" || !item.image_count} onClick={() => void continueAnnotation(item)}>在线标注</AntdButton>
-          <AntdButton type="link" size="small" disabled={busy || item.import_state === "importing"} onClick={() => setUploadTarget(item)}>上传图片</AntdButton>
-          <Popconfirm title={`删除测试数据集「${item.name}」？`} description="图片与预期标注会永久删除，不可恢复。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void deleteDataset(item)}>
-            <AntdButton type="link" size="small" danger disabled={busy || item.import_state === "importing"}>删除</AntdButton>
+      render: (_, item) =>
+        item.import_state === "importing" ? (
+          <Popconfirm title="停止从 FTP 导入？" description="已下载部分会保留,可稍后重新发起同步。" okText="停止导入" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void stopImport(item)}>
+            <AntdButton type="link" size="small" danger disabled={busy}>停止导入</AntdButton>
           </Popconfirm>
-        </Space>
-      ),
+        ) : (
+          <Space size={4}>
+            <AntdButton type="link" size="small" disabled={busy || !item.image_count} onClick={() => void continueAnnotation(item)}>在线标注</AntdButton>
+            <AntdButton type="link" size="small" disabled={busy} onClick={() => setUploadTarget(item)}>上传图片</AntdButton>
+            <Popconfirm title={`删除测试数据集「${item.name}」？`} description="图片与预期标注会永久删除，不可恢复。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void deleteDataset(item)}>
+              <AntdButton type="link" size="small" danger disabled={busy}>删除</AntdButton>
+            </Popconfirm>
+          </Space>
+        ),
     },
   ];
 

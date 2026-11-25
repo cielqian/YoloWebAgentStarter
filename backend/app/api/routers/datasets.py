@@ -341,8 +341,8 @@ async def import_coco_archive(
 
 
 
-def _ftp_yolo_payload(settings: Settings, payload) -> bytes:
-    """按 source 类型从 FTP 取回 YOLO 数据：zip 直接返回，目录树打包为 zip。"""
+def _ftp_yolo_payload(settings: Settings, payload, progress=None, scan=None) -> bytes:
+    """按 source 类型从 FTP 取回 YOLO 数据：zip 直接返回，目录树打包为 zip。progress/scan 透传给目录采集。"""
     from app.ftp.service import FtpService
 
     limits = YoloArchiveLimits(
@@ -358,6 +358,8 @@ def _ftp_yolo_payload(settings: Settings, payload) -> bytes:
             recursive=True,
             max_bytes=settings.max_yolo_archive_member_bytes,
             max_files=settings.max_yolo_archive_members,
+            on_progress=progress,
+            on_scan=scan,
         )
         if truncated:
             raise ValidationError("ftp_dir_too_many_files", f"目录文件数超过 {settings.max_yolo_archive_members} 上限。")

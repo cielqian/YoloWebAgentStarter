@@ -239,6 +239,19 @@ def run_async_test_import(
 
     def job() -> None:
         staged: list[tuple[str, str]] = []
+        # 进度写节流:下载回调按块触发,逐次写库会把 SQLite 拖成写风暴;≥500ms 才落一次
+        last_write = {"monotonic": 0.0, "percent": -1.0}
+
+        def throttled_update(percent: float, **fields: object) -> None:
+            import time as _time
+
+            now = _time.monotonic()
+            if now - last_write["monotonic"] < 0.5 and percent < 100.0 and abs(percent - last_write["percent"]) < 2.0:
+                return
+            last_write["monotonic"] = now
+            last_write["percent"] = percent
+            _update(session_factory, test_dataset_id, import_progress=round(percent, 1), **fields)
+
         try:
             from app.api.routers.datasets import _ftp_yolo_payload
             from types import SimpleNamespace
@@ -249,13 +262,35 @@ def run_async_test_import(
                         raise ValidationError("import_cancelled", "导入已停止。")
                     fraction = received / total if total else 0.0
                     percent = _DOWNLOAD_PROGRESS_SPAN[0] + (_DOWNLOAD_PROGRESS_SPAN[1] - _DOWNLOAD_PROGRESS_SPAN[0]) * fraction
-                    _update(session_factory, test_dataset_id, import_progress=round(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]), 1))
+                    throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]))
 
                 _update(session_factory, test_dataset_id, import_progress=_DOWNLOAD_PROGRESS_SPAN[0], import_message="正在从 FTP 下载压缩包…")
             else:
                 _update(session_factory, test_dataset_id, import_progress=_DOWNLOAD_PROGRESS_SPAN[0], import_message="正在从 FTP 采集目录…")
+                scan_total = {"files": 0}
 
-            payload = _ftp_yolo_payload(settings, SimpleNamespace(path=ftp_path, source=ftp_source))
+                def on_scan(found: int, scanned_dirs: int) -> None:
+                    if cancel_event.is_set():
+                        raise ValidationError("import_cancelled", "导入已停止。")
+                    scan_total["files"] = max(scan_total["files"], found)
+                    # 扫描阶段:2%~5% 缓慢爬升(按已列目录数,封顶),消息带实时发现数
+                    percent = _DOWNLOAD_PROGRESS_SPAN[0] + min(scanned_dirs / 200.0, 1.0) * 3.0
+                    throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[0] + 3.0), import_message=f"正在扫描 FTP 目录:已列 {scanned_dirs} 个目录,发现 {found} 个文件…")
+
+                def on_progress(received: int, _skipped: int) -> None:
+                    if cancel_event.is_set():
+                        raise ValidationError("import_cancelled", "导入已停止。")
+                    # 下载阶段:5%~80%,分母用扫描得到的真实文件总数
+                    denominator = max(scan_total["files"], 1)
+                    percent = (_DOWNLOAD_PROGRESS_SPAN[0] + 3.0) + (_DOWNLOAD_PROGRESS_SPAN[1] - _DOWNLOAD_PROGRESS_SPAN[0] - 3.0) * min(received / denominator, 1.0)
+                    throttled_update(min(percent, _DOWNLOAD_PROGRESS_SPAN[1]), import_message=f"正在下载 FTP 文件:{received}/{denominator}…")
+
+            payload = _ftp_yolo_payload(
+                settings,
+                SimpleNamespace(path=ftp_path, source=ftp_source),
+                progress=on_progress if ftp_source != "zip" else None,
+                scan=on_scan if ftp_source != "zip" else None,
+            )
             if len(payload) > settings.max_upload_bytes:
                 raise ValidationError("upload_too_large", f"FTP 数据超过 {settings.max_upload_bytes // (1024 * 1024)} MB 导入上限。")
 

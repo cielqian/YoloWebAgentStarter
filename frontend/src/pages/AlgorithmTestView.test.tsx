@@ -208,7 +208,12 @@ describe("AlgorithmTestView 测试数据集管理", () => {
     render();
     await act(async () => {});
     expect(container!.textContent).toContain("63%");
+    // 停止导入在操作列,带二次确认
     clickByText(container!.querySelectorAll("button"), "停止导入");
+    await act(async () => {});
+    const confirmButton = Array.from(document.body.querySelectorAll(".ant-popover button, .ant-popconfirm button")).find((item) => (item.textContent ?? "").includes("停止导入"));
+    expect(confirmButton).toBeTruthy();
+    act(() => { confirmButton!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => {});
     expect(apiMocks.cancelTestDatasetImport).toHaveBeenCalledWith("tds-1");
   });
