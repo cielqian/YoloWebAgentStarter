@@ -52,6 +52,7 @@ const apiMocks = vi.hoisted(() => ({
   createAlgorithmService: vi.fn(),
   stopAlgorithmService: vi.fn(),
   startAlgorithmService: vi.fn(),
+  redeployAlgorithmService: vi.fn(),
   deleteAlgorithmService: vi.fn(),
   updateAlgorithmService: vi.fn(),
   algorithmServiceLogs: vi.fn(),
@@ -147,6 +148,20 @@ describe("ServiceManageView 算法服务管理", () => {
     clickByText("停止");
     await act(async () => {});
     expect(apiMocks.stopAlgorithmService).toHaveBeenCalledWith("asvc-1");
+  });
+
+  it("重新部署:气泡确认后调用 redeploy 接口", async () => {
+    apiMocks.redeployAlgorithmService.mockResolvedValue({ ...service, status: "creating" });
+    render();
+    await act(async () => {});
+    clickByText("重新部署"); // 打开 Popconfirm
+    await act(async () => {});
+    const okButton = Array.from(document.body.querySelectorAll(".ant-popover button"))
+      .find((item) => (item.textContent ?? "").includes("重新部署")) as HTMLButtonElement | undefined;
+    expect(okButton).toBeTruthy();
+    act(() => { (okButton as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    expect(apiMocks.redeployAlgorithmService).toHaveBeenCalledWith("asvc-1");
   });
 
   it("新增向导:第一步节点与容器,第二步调用与解析(占位符与对象树)", async () => {

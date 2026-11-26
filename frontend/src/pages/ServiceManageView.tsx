@@ -167,6 +167,14 @@ export function ServiceManageView() {
     });
   };
 
+  const redeployService = async (service: AlgorithmService) => {
+    await run(async () => {
+      await api.redeployAlgorithmService(service.id);
+      await refresh();
+      setNotice(`「${service.name}」重新部署中:会重新拉取 SVN 最新工程代码与 FTP 最新模型,完成后状态变为运行中。`);
+    });
+  };
+
   const removeService = async (service: AlgorithmService) => {
     await run(async () => {
       await api.deleteAlgorithmService(service.id);
@@ -228,7 +236,7 @@ export function ServiceManageView() {
     {
       title: "操作",
       key: "actions",
-      width: 300,
+      width: 360,
       render: (_, item) => (
         <Space size={4}>
           <AntdButton type="link" size="small" onClick={() => openDetail(item, "config")}>详情</AntdButton>
@@ -238,6 +246,15 @@ export function ServiceManageView() {
           </AntdButton>
           <AntdButton type="link" size="small" disabled={busy || item.status !== "running"} onClick={() => void openValidate(item)}>试跑校验</AntdButton>
           <AntdButton type="link" size="small" disabled={busy} onClick={() => openDetail(item, "container")}>日志</AntdButton>
+          <Popconfirm
+            title={`重新部署「${item.name}」？`}
+            description="会停止并删除旧容器,重新拉取 SVN 最新工程代码与 FTP 最新模型后启动。"
+            okText="重新部署"
+            cancelText="取消"
+            onConfirm={() => void redeployService(item)}
+          >
+            <AntdButton type="link" size="small" disabled={busy || item.status === "creating" || item.status === "starting" || item.status === "deleting"}>重新部署</AntdButton>
+          </Popconfirm>
           <Popconfirm title={`删除服务「${item.name}」？`} description="容器与部署目录会被清理,历史测试记录不受影响。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void removeService(item)}>
             <AntdButton type="link" size="small" danger disabled={busy}>删除</AntdButton>
           </Popconfirm>

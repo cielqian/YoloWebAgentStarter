@@ -425,6 +425,58 @@ def test_create_service_missing_algo_dir_lands_failed(client: TestClient, seeded
     assert "no_such_algo" in logs
 
 
+def test_redeploy_service_pulls_latest_and_restarts(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """手动重新部署:清旧容器 + 重新走 SVN/FTP 管线(拿到最新模型文件)后启动。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+
+    # 部署完成后再触发重部署,并记录第一次上传的包内容做对比
+    uploads: list[bytes] = []
+    def capture_upload(node, sid, archive) -> dict:  # noqa: ANN001, ANN202
+        uploads.append(archive.read_bytes())
+        fake_agent["state"]["status"] = "running"
+        return {"status": "ready"}
+    monkeypatch.setattr(remote_client, "upload_workspace", capture_upload)
+
+    response = client.post(f"/api/algorithm-test/services/{service_id}/redeploy")
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] in ("creating", "starting")
+
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+    # 旧容器被清理 + 重新上传部署包(包含 FTP 覆盖后的模型文件)
+    assert fake_agent["calls"]["delete"] == f"svc_{service_id}"
+    assert len(uploads) == 1  # 打桩在创建完成之后:这里捕获到的就是重部署那次上传
+    import io
+    import zipfile as zf
+    names = zf.ZipFile(io.BytesIO(uploads[-1])).namelist()
+    assert "models/blade_crack/crack.onnx" in names
+    logs = _wait_deploy_log(client, service_id, "手动重新部署")
+    assert "FTP 模型同步完成" in logs
+    assert "部署完成" in logs
+
+
+def test_redeploy_service_rejected_while_busy(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """部署进行中不允许重新部署。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        service = session.get(AlgorithmService, service_id)
+        service.status = "creating"
+        session.commit()
+    response = client.post(f"/api/algorithm-test/services/{service_id}/redeploy")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "algorithm_service_busy"
+    with session_factory() as session:
+        session.get(AlgorithmService, service_id).status = "running"
+        session.commit()
+
+
 def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
     """试跑校验全链路:本地起真 HTTP 服务返回固定 JSON,FTP 上传打桩。"""
 

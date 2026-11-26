@@ -343,6 +343,23 @@ def stop_service(service_id: str, session: Session = Depends(get_session), setti
     return AlgorithmServiceResponse.model_validate(deploy_service.stop_service(session, settings, service_id))
 
 
+@router.post("/services/{service_id}/redeploy", response_model=AlgorithmServiceResponse)
+def redeploy_service(
+    service_id: str,
+    request: Request,
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> AlgorithmServiceResponse:
+    """手动重新部署:清旧容器后重新拉 SVN 最新工程代码 + FTP 最新模型并启动。"""
+
+    return AlgorithmServiceResponse.model_validate(deploy_service.redeploy_service(
+        request.app.state.database.session_factory,
+        storage,
+        settings,
+        service_id,
+    ))
+
+
 @router.get("/services/{service_id}/logs")
 def get_service_logs(service_id: str, tail: int = Query(default=400, ge=1, le=10000), session: Session = Depends(get_session), settings: Settings = Depends(get_settings)):
     return {"service_id": service_id, "logs": deploy_service.service_logs(session, settings, service_id, tail=tail)}

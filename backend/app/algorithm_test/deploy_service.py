@@ -571,6 +571,32 @@ def _redeploy_job(session_factory: sessionmaker[Session], storage: Storage, sett
     _deploy_job(session_factory, storage, settings, service_id)
 
 
+def redeploy_service(
+    session_factory: sessionmaker[Session],
+    storage: Storage,
+    settings: Settings,
+    service_id: str,
+) -> AlgorithmService:
+    """手动重新部署:不改配置,清旧容器后重新拉 SVN 最新工程代码 + FTP 最新模型并启动。
+
+    FTP 上的模型更新后,对服务点一次「重新部署」即可换到最新模型(SVN 增量更新
+    秒级完成,模型文件全量覆盖 models/<算法服务名>/)。
+    """
+
+    with session_factory() as session:
+        service = get_service(session, service_id)
+        if service.status in ("creating", "starting", "deleting"):
+            raise ConflictError("algorithm_service_busy", "服务正在部署或删除中,请稍后再操作。")
+        service.status = "creating"
+        service.last_health_error = None
+        session.commit()
+
+    _append_deploy_log(session_factory, service_id, f"===== 手动重新部署 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} =====")
+    threading.Thread(target=_redeploy_job, args=(session_factory, storage, settings, service_id), daemon=True, name=f"algo-redeploy-{service_id}").start()
+    with session_factory() as session:
+        return get_service(session, service_id)
+
+
 def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settings: Settings, service_id: str) -> None:
     def update(**fields: Any) -> None:
         with session_factory() as session:

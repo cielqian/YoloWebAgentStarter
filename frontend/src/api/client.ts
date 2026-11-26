@@ -498,6 +498,7 @@ export const api = {
   }) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}`, json(payload, "PATCH")),
   startAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/start`, json({})),
   stopAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/stop`, json({})),
+  redeployAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/redeploy`, json({})),
   algorithmServiceLogs: (serviceId: string, tail = 400) => request<{ service_id: string; logs: string }>(`/api/algorithm-test/services/${serviceId}/logs?tail=${tail}`),
   algorithmServiceDeployLogs: (serviceId: string) => request<{ service_id: string; logs: string }>(`/api/algorithm-test/services/${serviceId}/deploy-logs`),
   deleteAlgorithmService: (serviceId: string) => request<void>(`/api/algorithm-test/services/${serviceId}`, { method: "DELETE" }),
