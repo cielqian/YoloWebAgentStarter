@@ -34,7 +34,7 @@ from urllib.parse import parse_qs
 from typing import Any, Callable
 
 AGENT_NAME = "ywa-compute-agent"
-AGENT_VERSION = "0.4.12"
+AGENT_VERSION = "0.4.13"
 DEVICE_CACHE_TTL_SECONDS = 10.0
 WORKSPACE_ROOT = Path(__file__).resolve().parent / "agent-workspace"
 # 基础权重缓存：命中则不再向中心端拉取，训练任务共享
@@ -1046,6 +1046,10 @@ class ServiceManager:
         restart_policy = str(spec.get("restart_policy") or "no")
         if restart_policy not in ("no", "on-failure", "always", "unless-stopped"):
             raise TaskError(400, "spec.restart_policy must be one of no/on-failure/always/unless-stopped")
+        # 复用宿主机网络的 docker 网络(macvlan 等,节点上预先创建);空 = 默认桥接 + 端口映射
+        network = str(spec.get("network") or "").strip()
+        if network and not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", network):
+            raise TaskError(400, "spec.network must be an existing docker network name")
         env = spec.get("env") or {}
         if not isinstance(env, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in env.items()):
             raise TaskError(400, "spec.env must be a map of string to string")
@@ -1066,12 +1070,14 @@ class ServiceManager:
                     "start_cmd": start_cmd,
                     "gpu_device": gpu_device,
                     "restart_policy": restart_policy,
+                    "network": network,
                     "env": env,
                     "health_timeout_s": max(1, int(spec.get("health_timeout_s") or 120)),
                 },
                 "status": "pending",
                 "error": None,
                 "container_id": None,
+                "container_ip": None,
                 "created_at": time.time(),
                 "started_at": None,
                 "stopped_at": None,
@@ -1132,7 +1138,14 @@ class ServiceManager:
                 "run", "-d",
                 "--name", spec["name"],
                 "--restart", spec["restart_policy"],
-                "-p", f"{spec['host_port']}:{spec['container_port']}",
+            ]
+            # 指定网络(macvlan 等) = 复用宿主机网段:不发布端口,平台直接按 容器IP:容器端口 访问;
+            # 默认桥接:宿主端口 → 容器端口映射
+            if spec.get("network"):
+                command += ["--network", spec["network"]]
+            else:
+                command += ["-p", f"{spec['host_port']}:{spec['container_port']}"]
+            command += [
                 "-v", f"{deploy_dir}:/workspace",
                 "-w", "/workspace",
             ]
@@ -1170,8 +1183,19 @@ class ServiceManager:
             with self.lock:
                 record["container_id"] = container_id
                 self._persist(service_id)
-            if not self._wait_healthy(spec["host_port"], int(spec.get("health_timeout_s") or 120)):
-                raise RuntimeError(f"service did not become healthy on port {spec['host_port']} within {spec.get('health_timeout_s')}s")
+            # 健康探测目标:网络模式 = 容器IP:容器端口(macvlan 不做宿主端口映射);
+            # 默认桥接 = 127.0.0.1:宿主端口
+            if spec.get("network"):
+                container_ip = self._container_ip(container_id or spec["name"])
+                with self.lock:
+                    record["container_ip"] = container_ip
+                    self._persist(service_id)
+                health_host = container_ip or "127.0.0.1"
+                health_port = int(spec.get("container_port") or spec["host_port"])
+            else:
+                health_host, health_port = "127.0.0.1", int(spec["host_port"])
+            if not self._wait_healthy(health_host, health_port, int(spec.get("health_timeout_s") or 120)):
+                raise RuntimeError(f"service did not become healthy on {health_host}:{health_port} within {spec.get('health_timeout_s')}s")
             with self.lock:
                 record["status"] = "running"
                 record["started_at"] = time.time()
@@ -1220,6 +1244,7 @@ class ServiceManager:
             "status": record.get("status"),
             "spec": record.get("spec") or {},
             "container_id": record.get("container_id"),
+            "container_ip": record.get("container_ip"),
             "error": record.get("error"),
             "created_at": record.get("created_at"),
             "started_at": record.get("started_at"),
@@ -1264,15 +1289,30 @@ class ServiceManager:
         return result.stdout.strip() or None
 
     @staticmethod
-    def _wait_healthy(port: int, timeout_seconds: int) -> bool:
+    def _wait_healthy(host: str, port: int, timeout_seconds: int) -> bool:
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
             try:
-                with socket.create_connection(("127.0.0.1", port), timeout=2.0):
+                with socket.create_connection((host, port), timeout=2.0):
                     return True
             except OSError:
                 time.sleep(1.0)
         return False
+
+    def _container_ip(self, container_ref: str) -> str | None:
+        """docker inspect 取容器主网络 IP(macvlan 等自定义网络下容器有自己的网段 IP)。"""
+
+        result = self._docker(
+            ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", container_ref],
+            timeout=30,
+        )
+        if result.returncode != 0:
+            return None
+        for line in result.stdout.splitlines():
+            ip = line.strip()
+            if ip:
+                return ip
+        return None
 
 
 service_manager = ServiceManager(Path(__file__).resolve().parent / "service-workspace")

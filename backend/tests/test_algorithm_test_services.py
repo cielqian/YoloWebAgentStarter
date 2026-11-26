@@ -96,7 +96,7 @@ def fake_agent(monkeypatch):
     monkeypatch.setattr(remote_client, "create_service", lambda node, spec: calls.setdefault("create", spec) or {"service_id": spec["service_id"], "status": "pending"})
     monkeypatch.setattr(remote_client, "upload_workspace", lambda node, service_id, archive: calls.setdefault("upload", str(archive)) or {"status": "ready"})
     monkeypatch.setattr(remote_client, "start_service", lambda node, service_id: calls.setdefault("start", service_id) or {"status": agent_state["status"]})
-    monkeypatch.setattr(remote_client, "service_status", lambda node, service_id: {"status": agent_state["status"]})
+    monkeypatch.setattr(remote_client, "service_status", lambda node, service_id: {"status": agent_state["status"], "container_ip": agent_state.get("container_ip") or ""})
     monkeypatch.setattr(remote_client, "service_logs", lambda node, service_id, tail=400: "container log line")
     monkeypatch.setattr(remote_client, "stop_service", lambda node, service_id: {"status": "stopped"})
     monkeypatch.setattr(remote_client, "delete_service", lambda node, service_id: calls.setdefault("delete", service_id))
@@ -666,3 +666,31 @@ def test_deploy_nodes_crud(client: TestClient, monkeypatch) -> None:
 
     assert client.delete(f"/api/algorithm-test/deploy/nodes/{node['id']}").status_code == 204
     assert client.get("/api/algorithm-test/deploy/nodes").json() == []
+
+
+def test_deploy_network_mode_uses_container_ip(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """macvlan 网络模式:不分配宿主端口,接口地址 = 容器IP:容器端口(复用宿主机网段)。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    fake_agent["state"]["container_ip"] = "10.20.30.40"
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "net-mode-svc",
+        "algo_name": "blade_crack",
+        "node_id": node_id,
+        "request_config": {"url_template": "http://{{host}}:{{port}}/picAnalyse"},
+        "deploy_config": {"base_image": "img", "start_cmd": "x", "network": "ywa-lan", "container_port": 20012},
+    })
+    assert response.status_code == 201, response.text
+    payload = response.json()
+    service_id = payload["id"]
+    # 网络模式:记录端口 = 容器端口(不做宿主端口映射,不在 31000 段分配)
+    assert payload["port"] == 20012
+    fake_agent["state"]["status"] = "running"
+    result = _wait_status(client, service_id, {"running", "failed"})
+    assert result["status"] == "running", result
+    # 接口地址跟随 agent 上报的容器 IP
+    assert result["host"] == "10.20.30.40"
+    assert result["port"] == 20012
+    logs = _wait_deploy_log(client, service_id, "复用宿主机网络")
+    assert "http://10.20.30.40:20012" in logs

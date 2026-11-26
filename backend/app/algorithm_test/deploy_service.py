@@ -139,6 +139,7 @@ def _deploy_config_defaults(deploy_config: dict, port: int) -> dict:
     config.setdefault("health_timeout_s", 120)
     config.setdefault("restart_policy", "no")
     config.setdefault("gpu_device", None)
+    config.setdefault("network", "")
     config.setdefault("response_mode", "sync")
     config.setdefault("task_type_map", {})
     return config
@@ -411,7 +412,7 @@ def deploy_logs(session: Session, service_id: str) -> str:
 
 
 # 这些字段变化必须重新部署(容器参数);调用/解析配置运行时直读 DB,改了即时生效无需重建
-_DEPLOY_INFRA_KEYS = ("base_image", "container_name", "container_port", "start_cmd", "health_timeout_s", "restart_policy", "gpu_device", "env")
+_DEPLOY_INFRA_KEYS = ("base_image", "container_name", "container_port", "start_cmd", "health_timeout_s", "restart_policy", "gpu_device", "network", "env")
 
 
 def create_service(
@@ -440,7 +441,12 @@ def create_service(
             raise ConflictError("algorithm_service_name_exists", "同名算法服务已存在。")
         node = find_node(settings, node_id)
         check_node_services(node)
-        resolved_port = _allocate_port(session, settings, node, port)
+        # 网络模式(macvlan 等):容器直接进节点网段,不做宿主端口映射,记录端口 = 容器端口;
+        # 默认桥接:分配宿主端口
+        if str((deploy_config or {}).get("network") or "").strip():
+            resolved_port = int((deploy_config or {}).get("container_port") or _DEFAULT_CONTAINER_PORT)
+        else:
+            resolved_port = _allocate_port(session, settings, node, port)
         config = _deploy_config_defaults(deploy_config, resolved_port)
         if not config["base_image"]:
             raise ValidationError("algorithm_deploy_base_image_denied", "必须指定基础镜像。")
@@ -733,7 +739,17 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             time.sleep(3)
         update(status=final, last_health_at=utc_now(), last_health_error=error)
         if final == "running":
-            _append_deploy_log(session_factory, service_id, f"部署完成,服务已运行:http://{_node_host(node)}:{host_port}")
+            if str(config.get("network") or "").strip():
+                # 网络模式:接口地址 = 容器IP:容器端口(容器重建后 IP 可能变,以 agent 上报为准)
+                container_ip = str((status_payload or {}).get("container_ip") or "").strip()
+                if container_ip:
+                    update(host=container_ip, port=int(config.get("container_port") or _DEFAULT_CONTAINER_PORT))
+                _append_deploy_log(session_factory, service_id, (
+                    f"部署完成,服务已运行:http://{container_ip or _node_host(node)}:{config.get('container_port')}"
+                    f"(复用宿主机网络 {config.get('network')},不走宿主端口映射)"
+                ))
+            else:
+                _append_deploy_log(session_factory, service_id, f"部署完成,服务已运行:http://{_node_host(node)}:{host_port}")
         else:
             _append_deploy_log(session_factory, service_id, f"部署失败:{error}")
     except Exception as exc:  # noqa: BLE001 - 失败必须落到状态
@@ -764,6 +780,12 @@ def sync_service_status(session: Session, settings: Settings, service: Algorithm
     terminal = ("running", "stopped", "failed")
     if remote_status in terminal and service.status != remote_status:
         service.status = remote_status
+    # 网络模式(macvlan 等):容器有独立网段 IP,跟随 agent 上报刷新接口地址
+    if str((service.deploy_config or {}).get("network") or "").strip() and service.status == "running":
+        container_ip = str(payload.get("container_ip") or "").strip()
+        if container_ip and container_ip != service.host:
+            service.host = container_ip
+            service.port = int(service.deploy_config.get("container_port") or service.port or 0) or service.port
     # failed 的错误信息保留(agent 侧的 error 一并带过来),只有健康状态才清错误
     if remote_status == "failed":
         service.last_health_error = str(payload.get("error") or service.last_health_error or "")

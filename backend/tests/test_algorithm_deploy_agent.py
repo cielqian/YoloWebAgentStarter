@@ -202,7 +202,7 @@ def _run_deploy_capture(monkeypatch, manager, service_id: str) -> list[list[str]
     monkeypatch.setattr(manager, "_docker", fake_docker)
     monkeypatch.setattr(manager, "_container_state_by_name", lambda name: None)
     monkeypatch.setattr(manager, "_image_present", lambda image: True)
-    monkeypatch.setattr(manager, "_wait_healthy", lambda port, timeout: True)
+    monkeypatch.setattr(manager, "_wait_healthy", lambda host, port, timeout: True)
     manager._deploy(service_id)
     return commands
 
@@ -256,3 +256,42 @@ def test_create_accepts_gpu_none(manager) -> None:
 
 def _pairs(command: list[str]) -> list[list[str]]:
     return [command[i:i + 2] for i in range(len(command) - 1)]
+
+
+def test_deploy_network_mode_uses_macvlan(monkeypatch, manager) -> None:
+    """network 模式:--network 替代 -p;健康探测容器IP:容器端口;上报容器 IP。"""
+
+    import subprocess
+
+    commands: list[list[str]] = []
+    health_probes: list[tuple[str, int]] = []
+
+    def fake_docker(args, timeout=None):  # noqa: ANN001, ANN202
+        commands.append(list(args))
+        if args[:1] == ["inspect"]:
+            return subprocess.CompletedProcess(args, 0, stdout="10.20.30.40\n", stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout="container-id-123\n", stderr="")
+
+    monkeypatch.setattr(manager, "_docker", fake_docker)
+    monkeypatch.setattr(manager, "_container_state_by_name", lambda name: None)
+    monkeypatch.setattr(manager, "_image_present", lambda image: True)
+    monkeypatch.setattr(manager, "_wait_healthy", lambda host, port, timeout: health_probes.append((host, port)) or True)
+    _ready_service(manager, "g-net", None)
+    manager.services["g-net"]["spec"]["network"] = "ywa-lan"
+    manager.services["g-net"]["spec"]["container_port"] = 20012
+    manager._deploy("g-net")
+
+    run = next(c for c in commands if c[:1] == ["run"])
+    assert "--network" in run and run[run.index("--network") + 1] == "ywa-lan"
+    assert "-p" not in run
+    inspect = next(c for c in commands if c[:1] == ["inspect"])
+    assert inspect[:3] == ["inspect", "-f", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}"]
+    assert health_probes == [("10.20.30.40", 20012)]
+    assert manager.services["g-net"]["container_ip"] == "10.20.30.40"
+    assert manager.services["g-net"]["status"] == "running"
+
+
+def test_create_rejects_bad_network_name(manager) -> None:
+    with pytest.raises(agent.TaskError) as excinfo:
+        manager.create({"service_id": "s-badnet", "name": "ok", "base_image": "img", "host_port": 8000, "start_cmd": "x", "network": "bad name!"})
+    assert excinfo.value.status == 400

@@ -76,6 +76,7 @@ interface WizardValues {
   health_timeout_s: number;
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string;
+  network: string;
   response_mode: "sync" | "callback";
   callback_timeout_s: number;
   type_class_map: string;
@@ -393,6 +394,7 @@ function ServiceConfigPanel({ service, nodes }: { service: AlgorithmService; nod
           { key: "start_cmd", label: "启动命令", children: dc.start_cmd || "(镜像默认 ENTRYPOINT)" },
           { key: "restart", label: "重启策略", children: dc.restart_policy || "no" },
           { key: "gpu", label: "GPU 设备", children: dc.gpu_device === "none" ? "不挂 GPU" : (dc.gpu_device || "全部 GPU(--gpus all)") },
+          { key: "network", label: "Docker 网络", children: dc.network ? `复用宿主机网络(${dc.network},容器IP:容器端口)` : "默认桥接(宿主端口映射)" },
           { key: "health", label: "健康超时", children: `${dc.health_timeout_s ?? 120}s` },
           { key: "mode", label: "响应模式", children: dc.response_mode === "callback" ? "异步回调(附录N)" : "同步" },
           { key: "created", label: "创建时间", children: service.created_at ? new Date(service.created_at).toLocaleString() : "-" },
@@ -471,6 +473,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
         health_timeout_s: dc.health_timeout_s ?? 120,
         restart_policy: dc.restart_policy ?? "no",
         gpu_device: dc.gpu_device ?? "",
+        network: dc.network ?? "",
         response_mode: dc.response_mode ?? "sync",
         callback_timeout_s: dc.callback_timeout_s ?? 120,
         url_template: rc.url_template || URL_TEMPLATE_DEFAULT,
@@ -622,6 +625,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
         health_timeout_s: values.health_timeout_s ?? 120,
         restart_policy: values.restart_policy ?? "no",
         gpu_device: values.gpu_device?.trim() || null,
+        network: (values.network || "").trim(),
         response_mode: values.response_mode ?? "sync",
         callback_timeout_s: values.callback_timeout_s ?? 120,
         // 向导不编辑该映射,编辑时沿用原值
@@ -816,6 +820,14 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
                 <AntdInput placeholder="留空=全部 GPU;0 / 0,1 / none" />
               </Form.Item>
             </Flex>
+            <Form.Item
+              name="network"
+              label="Docker 网络(可空,复用宿主机网络)"
+              tooltip="填节点上预先创建的 macvlan 网络名(如 ywa-lan):容器直接进入宿主机所在网段,不再做端口映射,接口地址变为 容器IP:容器端口。适合容器需要访问宿主机可达但桥接网络不通的地址(如 10.15.48.14)。节点上创建一次:docker network create -d macvlan --subnet=<网段/掩码> --gateway=<网关> -o parent=<物理网卡> ywa-lan"
+              extra="留空 = 默认桥接 + 宿主端口映射;填网络名 = 复用宿主机网段(macvlan,非 host 模式)"
+            >
+              <AntdInput placeholder="留空=默认桥接;或填如 ywa-lan" />
+            </Form.Item>
             <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>
               {selectedNode ? `节点 ${selectedNode.name}${nodeImages.length ? ` · 共 ${nodeImages.length} 个本地镜像(离线环境不会自动拉取)` : " · 未获取到镜像列表,可手动输入"}` : "选择节点后自动加载该节点已安装的镜像。"}
             </Typography.Text>

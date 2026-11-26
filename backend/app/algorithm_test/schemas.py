@@ -235,6 +235,9 @@ class ServiceDeployConfig(BaseModel):
     health_timeout_s: int = Field(default=120, ge=1, le=3600)
     restart_policy: Literal["no", "on-failure", "always", "unless-stopped"] = "no"
     gpu_device: str | None = Field(default=None, max_length=64)
+    # 复用宿主机网络的 docker 网络名(节点上预建,如 macvlan);空 = 默认桥接+端口映射。
+    # 填了则不做宿主端口映射,接口地址 = 容器IP:容器端口(容器直接进节点所在网段)
+    network: str = Field(default="", max_length=128)
     response_mode: Literal["sync", "callback"] = "sync"
     # 附录N 回调模式的等待超时(秒)
     callback_timeout_s: int = Field(default=120, ge=1, le=3600)

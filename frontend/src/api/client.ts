@@ -490,6 +490,7 @@ export const api = {
       health_timeout_s?: number;
       restart_policy?: string;
       gpu_device?: string | null;
+      network?: string;
       response_mode?: string;
       callback_timeout_s?: number;
       task_type_map?: Record<string, string>;

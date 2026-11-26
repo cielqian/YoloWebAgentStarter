@@ -540,6 +540,8 @@ export interface ServiceDeployConfig {
   health_timeout_s: number;
   restart_policy: "no" | "on-failure" | "always" | "unless-stopped";
   gpu_device: string | null;
+  /** 复用宿主机网络的 docker 网络名(macvlan 等);空 = 默认桥接+端口映射 */
+  network: string;
   response_mode: "sync" | "callback";
   callback_timeout_s?: number;
   env?: Record<string, string>;
