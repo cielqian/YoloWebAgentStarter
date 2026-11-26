@@ -505,7 +505,13 @@ def test_deploy_injects_platform_ftp_env(client: TestClient, seeded, fake_agent,
         })
         assert response.status_code == 201, response.text
         service_id = response.json()["id"]
+        # 先等部署线程真的调到 create_service,再放行 running:懒同步会在部署线程
+        # 未完成时把 starting 翻成 running(agent 全局状态),抢先 assert 会拿到空 captured
         fake_agent["state"]["status"] = "running"
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and "env" not in captured:
+            time.sleep(0.05)
+        assert "env" in captured, "部署线程未在超时内创建容器"
         payload = _wait_status(client, service_id, {"running", "failed"})
         assert payload["status"] == "running", payload
         return payload, captured["env"]
@@ -557,7 +563,10 @@ def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp
     port = server.server_address[1]
     try:
         uploaded: list[tuple[str, str]] = []
+        deleted: list[str] = []
         monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: uploaded.append((directory, name)) or None)
+        monkeypatch.setattr(ftp_service_module.FtpService, "mkdir", lambda self, path: None)
+        monkeypatch.setattr(ftp_service_module.FtpService, "delete", lambda self, path: deleted.append(path) or None)
 
         session_factory = client.app.state.database.session_factory
         with session_factory() as session:
@@ -589,28 +598,39 @@ def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp
         assert body["false_alarms"] == 1
         assert body["missed"] == 0
         assert "object_id" in body["skipped_placeholders"]
-        # FTP 分发被调用且路径回填
-        assert uploaded and uploaded[0][0] == "/ywa-test/tds1"
+        # FTP 分发到按次临时目录(/AnalyseData/ywa_tmp_val_...),试跑结束整目录删除
+        assert uploaded and uploaded[0][0].startswith("/AnalyseData/ywa_tmp_val_")
+        assert deleted == [uploaded[0][0]]
         with session_factory() as session:
             image = session.get(TestImage, "timg1")
-            assert image.ftp_path == "/ywa-test/tds1/" + image.storage_name
+            assert image.ftp_path == uploaded[0][0] + "/" + image.storage_name
     finally:
         server.shutdown()
 
 
-def test_ensure_image_on_ftp_is_idempotent(client: TestClient, seeded, tmp_path: Path, monkeypatch) -> None:
+def test_ftp_tmp_dir_lifecycle(client: TestClient, seeded, tmp_path: Path, monkeypatch) -> None:
+    """临时分发目录生命周期:目录名带 /AnalyseData/ywa_tmp_ 前缀;ensure 上传并回填 ftp_path;删除失败不影响调用方。"""
+
+    uploads: list[str] = []
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: uploads.append(directory) or None)
+    monkeypatch.setattr(ftp_service_module.FtpService, "mkdir", lambda self, path: None)
+
+    ftp_dir = service_invoke.new_ftp_tmp_dir("val")
+    assert ftp_dir.startswith("/AnalyseData/ywa_tmp_val_")
+
     session_factory = client.app.state.database.session_factory
-    calls: list[str] = []
-    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: calls.append(name) or None)
     with session_factory() as session:
-        test_dataset = session.get(TestDataset, "tds1")
         image = session.get(TestImage, "timg1")
-        image.ftp_path = None
-        session.commit()
-        first = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, test_dataset, image)
-        second = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, test_dataset, image)
-    assert first == second and first.startswith("/ywa-test/tds1/")
-    assert len(calls) == 1
+        path = service_invoke.ensure_image_on_ftp(client.app.state.settings, client.app.state.storage, image, ftp_dir=ftp_dir)
+        assert path == f"{ftp_dir}/{image.storage_name}"
+        assert image.ftp_path == path
+    assert uploads == [ftp_dir]
+
+    # 删除失败只记日志,不抛异常
+    def boom(self, path):  # noqa: ANN001, ANN202
+        raise RuntimeError("ftp down")
+    monkeypatch.setattr(ftp_service_module.FtpService, "delete", boom)
+    service_invoke.delete_ftp_tmp_dir(client.app.state.settings, ftp_dir)
 
 
 def test_deploy_nodes_crud(client: TestClient, monkeypatch) -> None:

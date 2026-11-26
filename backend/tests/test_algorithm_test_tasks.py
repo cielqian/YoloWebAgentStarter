@@ -61,9 +61,8 @@ def _patch_invocation(monkeypatch, calls: list[float], *, latency: float = 18.5,
 
     monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
 
-    def fake_ensure(settings, storage, test_dataset, image):
-        if not image.ftp_path:
-            image.ftp_path = f"/ywa-test/{test_dataset.id}/{image.storage_name}"
+    def fake_ensure(settings, storage, image, *, ftp_dir):
+        image.ftp_path = f"{ftp_dir}/{image.storage_name}"
         return image.ftp_path
 
     monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)

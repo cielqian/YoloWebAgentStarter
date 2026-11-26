@@ -91,9 +91,8 @@ def _patch_invocation(monkeypatch, requests_seen: list[dict], client: TestClient
 
     monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
 
-    def fake_ensure(settings, storage, test_dataset, image):
-        if not image.ftp_path:
-            image.ftp_path = f"/ywa-test/{test_dataset.id}/{image.storage_name}"
+    def fake_ensure(settings, storage, image, *, ftp_dir):
+        image.ftp_path = f"{ftp_dir}/{image.storage_name}"
         return image.ftp_path
 
     monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)
@@ -139,7 +138,7 @@ def test_callback_mode_task_end_to_end(client: TestClient, monkeypatch) -> None:
     assert first["context"]["callback_host"] in ("127.0.0.1", "testserver", "localhost")
     assert "callback_port" in first["context"]
     assert first["context"]["type"] == "tx_pb"
-    assert first["context"]["image_url"].startswith("/ywa-test/tds1/")
+    assert first["context"]["image_url"].startswith("/AnalyseData/ywa_tmp_")
 
     records = client.get("/api/algorithm-test/records").json()
     record = client.get(f"/api/algorithm-test/records/{records[0]['id']}").json()
@@ -159,9 +158,8 @@ def test_callback_timeout_marks_failed(client: TestClient, monkeypatch) -> None:
     _seed(client)
     monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
 
-    def fake_ensure(settings, storage, test_dataset, image):
-        if not image.ftp_path:
-            image.ftp_path = f"/ywa-test/{test_dataset.id}/{image.storage_name}"
+    def fake_ensure(settings, storage, image, *, ftp_dir):
+        image.ftp_path = f"{ftp_dir}/{image.storage_name}"
         return image.ftp_path
 
     monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)

@@ -255,11 +255,18 @@ def _run_task(task_id: str) -> None:
                 _unlock_dataset(session, task.test_dataset_id)
             session.commit()
 
+    ftp_tmp_dir = ""  # finally 里要用:建目录之前就抛异常时保持为空
     try:
         record_id = _create_record(factory, task_id)
         image_ids = _stage_images(factory, task_id)
+        # 本次执行的临时分发目录:/AnalyseData/ywa_tmp_...,图片传完/任务结束后整目录删除
+        ftp_tmp_dir = service_invoke.new_ftp_tmp_dir(f"task{task_id[-6:]}")
+        try:
+            service_invoke.ensure_ftp_tmp_dir(settings, ftp_tmp_dir)
+        except Exception as exc:  # noqa: BLE001 - 建目录失败不阻塞启动,按图分发时报错并记 skipped
+            logger.warning("测试任务 %s 创建临时 FTP 目录 %s 失败:%s", task_id, ftp_tmp_dir, exc)
         update(status="running", progress=0.0)
-        latencies = _call_images(factory, storage, settings, task_id, record_id, image_ids, cancel_event)
+        latencies = _call_images(factory, storage, settings, task_id, record_id, image_ids, cancel_event, ftp_tmp_dir)
         if cancel_event.is_set():
             raise _Cancelled()
         _compute_record_metrics(factory, record_id, latencies)
@@ -273,6 +280,9 @@ def _run_task(task_id: str) -> None:
         update(status="failed", error_message=str(exc)[:800], finished_at=utc_now())
         finish_unlock()
     finally:
+        # 临时分发目录无论成败都删掉(测试完成后不留垃圾)
+        if ftp_tmp_dir:
+            service_invoke.delete_ftp_tmp_dir(settings, ftp_tmp_dir)
         _cancel_events.pop(task_id, None)
 
 
@@ -316,8 +326,8 @@ def _stage_images(factory: sessionmaker[Session], task_id: str) -> list[str]:
         )
 
 
-def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Settings, task_id: str, record_id: str, image_ids: list[str], cancel_event: threading.Event) -> list[float]:
-    """running:逐张 FTP 分发(幂等) + 调用(同步解析或附录N 回调等待);返回成功调用的延迟列表。"""
+def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Settings, task_id: str, record_id: str, image_ids: list[str], cancel_event: threading.Event, ftp_tmp_dir: str) -> list[float]:
+    """running:逐张分发到本次执行的临时 FTP 目录 + 调用(同步解析或附录N 回调等待);返回成功调用的延迟列表。"""
 
     latencies: list[float] = []
     total = len(image_ids)
@@ -331,10 +341,10 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
             snapshot = task.snapshot or {}
             deploy_config = snapshot.get("deploy_config") or {}
             response_mode = str(deploy_config.get("response_mode") or "sync")
-            # 幂等分发:已有 ftp_path 直接跳过
+            # 分发到本次执行的临时目录(每次执行都上传;任务结束整目录删除)
             for attempt in range(3):
                 try:
-                    service_invoke.ensure_image_on_ftp(settings, storage, dataset, image)
+                    service_invoke.ensure_image_on_ftp(settings, storage, image, ftp_dir=ftp_tmp_dir)
                     session.commit()
                     break
                 except Exception as exc:  # noqa: BLE001 - 单图失败不中断任务
@@ -353,7 +363,7 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
                 normal = session.get(TestImage, image.normal_image_id)
                 if normal is not None and normal.test_dataset_id == dataset.id:
                     try:
-                        service_invoke.ensure_image_on_ftp(settings, storage, dataset, normal)
+                        service_invoke.ensure_image_on_ftp(settings, storage, normal, ftp_dir=ftp_tmp_dir)
                         session.commit()
                         normal_url = normal.ftp_path or ""
                     except Exception as exc:  # noqa: BLE001 - 基准图失败不阻塞主图

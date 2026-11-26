@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 import time
 import uuid
 from typing import Any
@@ -15,24 +17,62 @@ from sqlalchemy.orm import Session
 
 from app.algorithm_test.jsonpath import jsonpath_query, render_request
 from app.core.config import Settings
-from app.core.errors import ValidationError
+from app.core.errors import ConflictError, ValidationError
 from app.core.models import TestAnnotation, TestDataset, TestImage
 from app.core.storage import Storage
 from app.core.time import utc_now
 from app.ftp.service import FtpService, join_ftp_path
 
+logger = logging.getLogger("ywa")
 
-def ensure_image_on_ftp(settings: Settings, storage: Storage, test_dataset: TestDataset, image: TestImage) -> str:
-    """确保测试图片已上传到数据集的 FTP 目录,返回相对路径(幂等)。"""
+# 测试图片 FTP 分发根目录:每次执行(试跑校验/测试任务)在其下建临时目录,
+# 图片传给算法容器下载,执行结束整目录删除——避免长期占用 FTP 与目录权限问题
+FTP_TEST_ROOT = "/AnalyseData"
 
-    if image.ftp_path:
-        return image.ftp_path
-    ftp_dir = test_dataset.ftp_dir or f"/ywa-test/{test_dataset.id}"
-    FtpService(settings).upload(ftp_dir, image.storage_name, storage.test_image_path(test_dataset.id, image.storage_name).read_bytes())
+
+def new_ftp_tmp_dir(prefix: str = "tmp") -> str:
+    """按次生成临时分发目录:/AnalyseData/ywa_tmp_<prefix>_<8位hex>,天然隔离并发执行。"""
+
+    return f"{FTP_TEST_ROOT}/ywa_tmp_{prefix}_{uuid.uuid4().hex[:8]}"
+
+
+def ensure_ftp_tmp_dir(settings: Settings, ftp_dir: str) -> None:
+    """创建本次执行的临时分发目录;已存在视为成功(uuid 撞名几乎不可能,容忍重试)。"""
+
+    try:
+        FtpService(settings).mkdir(ftp_dir)
+    except ConflictError:
+        pass
+
+
+def ensure_image_on_ftp(settings: Settings, storage: Storage, image: TestImage, *, ftp_dir: str) -> str:
+    """上传测试图片到本次执行的临时分发目录(每次执行都上传,不跨次缓存),返回相对路径。
+
+    目录由调用方按次创建(ensure_ftp_tmp_dir);路径回填 image.ftp_path 仅供展示排查。
+    """
+
+    FtpService(settings).upload(ftp_dir, image.storage_name, storage.test_image_path(image.test_dataset_id, image.storage_name).read_bytes())
     path = join_ftp_path(ftp_dir, image.storage_name)
     image.ftp_path = path
     image.ftp_uploaded_at = utc_now()
     return path
+
+
+def delete_ftp_tmp_dir(settings: Settings, ftp_dir: str) -> None:
+    """删除本次执行的临时分发目录(整目录递归);失败只记日志,不影响执行结果。"""
+
+    try:
+        FtpService(settings).delete(ftp_dir)
+    except Exception as exc:  # noqa: BLE001 - 清理失败不回溯执行结果
+        logger.warning("临时 FTP 分发目录 %s 删除失败(留待人工清理):%s", ftp_dir, exc)
+
+
+def delete_ftp_tmp_dir_delayed(settings: Settings, ftp_dir: str, delay_seconds: float = 120.0) -> None:
+    """延迟删除临时目录:附录N 异步服务在应答后才下载图片,立即删除会抢在容器取图之前。"""
+
+    timer = threading.Timer(delay_seconds, delete_ftp_tmp_dir, args=(settings, ftp_dir))
+    timer.daemon = True
+    timer.start()
 
 
 def build_call_context(

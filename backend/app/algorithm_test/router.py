@@ -378,7 +378,11 @@ def validate_service(
     storage: Storage = Depends(get_storage),
     settings: Settings = Depends(get_settings),
 ) -> ServiceValidateResponse:
-    """试跑校验:一张测试图片走完整链路(FTP 分发 → 渲染 → 真实调用 → 解析 → 与预期比对)。"""
+    """试跑校验:一张测试图片走完整链路(FTP 分发 → 渲染 → 真实调用 → 解析 → 与预期比对)。
+
+    图片分发到按次创建的临时目录(/AnalyseData/ywa_tmp_val_...),调用结束后整目录删除;
+    附录N 异步服务在应答后才下载图片,延迟 2 分钟删,避免抢在容器取图之前。
+    """
 
     from app.algorithm_test import service_invoke
 
@@ -387,31 +391,39 @@ def validate_service(
         raise ValidationError("algorithm_service_not_running", "服务不在运行状态,无法试跑。")
     test_dataset = test_datasets.get_test_dataset(session, payload.test_dataset_id)
     image = test_datasets.get_test_image_in_dataset(session, payload.test_dataset_id, payload.image_id)
-    service_invoke.ensure_image_on_ftp(settings, storage, test_dataset, image)
-    session.commit()
-    context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config, settings=settings, port=service.port)
-    from app.algorithm_test.jsonpath import render_request
+    ftp_tmp_dir = service_invoke.new_ftp_tmp_dir("val")
+    try:
+        service_invoke.ensure_ftp_tmp_dir(settings, ftp_tmp_dir)
+        service_invoke.ensure_image_on_ftp(settings, storage, image, ftp_dir=ftp_tmp_dir)
+        session.commit()
+        context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config, settings=settings, port=service.port)
+        from app.algorithm_test.jsonpath import render_request
 
-    url, _headers, body, skipped = render_request(service.request_config, context)
-    http_status, latency_ms, response = service_invoke.call_service(service.request_config, context)
-    if http_status >= 400:
-        raise ValidationError("algorithm_service_call_failed", f"服务返回 HTTP {http_status}。")
-    detections = service_invoke.parse_detections(service.parse_config, response)
-    annotations = list(session.scalars(select(TestAnnotation).where(TestAnnotation.test_image_id == image.id)))
-    class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
-    comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou)
-    return ServiceValidateResponse(
-        request_url=url,
-        request_body=body,
-        http_status=http_status,
-        latency_ms=round(latency_ms, 2),
-        detections=[ParsedDetection(**item) for item in detections],
-        skipped_placeholders=skipped,
-        matched=comparison["matched"],
-        missed=comparison["missed"],
-        false_alarms=comparison["false_alarms"],
-        image_accuracy=round(comparison["image_accuracy"], 4),
-    )
+        url, _headers, body, skipped = render_request(service.request_config, context)
+        http_status, latency_ms, response = service_invoke.call_service(service.request_config, context)
+        if http_status >= 400:
+            raise ValidationError("algorithm_service_call_failed", f"服务返回 HTTP {http_status}。")
+        detections = service_invoke.parse_detections(service.parse_config, response)
+        annotations = list(session.scalars(select(TestAnnotation).where(TestAnnotation.test_image_id == image.id)))
+        class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
+        comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou)
+        return ServiceValidateResponse(
+            request_url=url,
+            request_body=body,
+            http_status=http_status,
+            latency_ms=round(latency_ms, 2),
+            detections=[ParsedDetection(**item) for item in detections],
+            skipped_placeholders=skipped,
+            matched=comparison["matched"],
+            missed=comparison["missed"],
+            false_alarms=comparison["false_alarms"],
+            image_accuracy=round(comparison["image_accuracy"], 4),
+        )
+    finally:
+        if str((service.deploy_config or {}).get("response_mode") or "sync") == "callback":
+            service_invoke.delete_ftp_tmp_dir_delayed(settings, ftp_tmp_dir)
+        else:
+            service_invoke.delete_ftp_tmp_dir(settings, ftp_tmp_dir)
 
 
 @router.get("/deploy/nodes")
