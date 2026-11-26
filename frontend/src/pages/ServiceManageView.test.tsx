@@ -52,7 +52,9 @@ const apiMocks = vi.hoisted(() => ({
   stopAlgorithmService: vi.fn(),
   startAlgorithmService: vi.fn(),
   deleteAlgorithmService: vi.fn(),
+  updateAlgorithmService: vi.fn(),
   algorithmServiceLogs: vi.fn(),
+  algorithmServiceDeployLogs: vi.fn(),
   validateAlgorithmService: vi.fn(),
   listTestDatasets: vi.fn(),
   listTestImagesPage: vi.fn(),
@@ -90,6 +92,13 @@ function render() {
 const clickByText = (text: string) => {
   const target = Array.from(document.querySelectorAll("button")).find((item) => (item.textContent ?? "").replace(/\s+/g, "").includes(text.replace(/\s+/g, "")));
   if (!target) throw new Error(`button "${text}" not found`);
+  act(() => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+};
+
+/** 点击 antd Tabs 页签(页签头不是 button,是 .ant-tabs-tab)。 */
+const clickTab = (text: string) => {
+  const target = Array.from(document.body.querySelectorAll(".ant-tabs-tab")).find((item) => (item.textContent ?? "").includes(text));
+  if (!target) throw new Error(`tab "${text}" not found`);
   act(() => { target.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
 };
 
@@ -239,13 +248,56 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(document.body.textContent).toContain("请先完成必填项:模型");
   });
 
-  it("打开日志抽屉", async () => {
+  it("日志按钮打开详情抽屉的容器日志页签", async () => {
     apiMocks.algorithmServiceLogs.mockResolvedValue({ service_id: "asvc-1", logs: "line1\nline2" });
     render();
     await act(async () => {});
     clickByText("日志");
     await act(async () => {});
     expect(apiMocks.algorithmServiceLogs).toHaveBeenCalledWith("asvc-1");
+    expect(document.body.textContent).toContain("服务详情 · crack-detect-v3");
     expect(document.body.textContent).toContain("line2");
+  });
+
+  it("详情抽屉:配置页签展示部署参数,切到部署日志页签拉取平台侧日志", async () => {
+    apiMocks.algorithmServiceDeployLogs.mockResolvedValue({ service_id: "asvc-1", logs: "[11-25 08:00:00] 部署完成" });
+    render();
+    await act(async () => {});
+    clickByText("详情");
+    await act(async () => {});
+    expect(document.body.textContent).toContain("服务详情 · crack-detect-v3");
+    expect(document.body.textContent).toContain("pytorch:2.3.1");
+    expect(document.body.textContent).toContain("同步");
+    expect(apiMocks.algorithmServiceDeployLogs).not.toHaveBeenCalled();
+    clickTab("部署日志");
+    await act(async () => {});
+    expect(apiMocks.algorithmServiceDeployLogs).toHaveBeenCalledWith("asvc-1");
+    expect(document.body.textContent).toContain("部署完成");
+  });
+
+  it("编辑:回填现有配置,保存调用更新接口", async () => {
+    apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
+    apiMocks.precheckAlgorithmService.mockResolvedValue({ ok: true, issues: [], port: 20011 });
+    apiMocks.updateAlgorithmService.mockResolvedValue(service);
+    render();
+    await act(async () => {});
+    clickByText("编辑");
+    await act(async () => {});
+    expect(apiMocks.listDeployNodeImages).toHaveBeenCalledWith("node-1");
+    const nameInput = Array.from(document.body.querySelectorAll("input")).find((item) => item.value === "crack-detect-v3");
+    expect(nameInput).toBeTruthy();
+    clickByText("下一步:调用与解析");
+    await act(async () => {});
+    clickByText("保存");
+    await act(async () => {});
+    expect(apiMocks.updateAlgorithmService).toHaveBeenCalledWith("asvc-1", expect.objectContaining({
+      name: "crack-detect-v3",
+      model_id: "mdl1",
+      node_id: "node-1",
+    }));
+    const payload = apiMocks.updateAlgorithmService.mock.calls[0][1];
+    expect(payload.deploy_config.container_name).toBe("c1");
+    expect(payload.deploy_config.base_image).toBe("pytorch:2.3.1");
+    expect(payload.parse_config.root_path).toBe("$.detections[*]");
   });
 });

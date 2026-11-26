@@ -3,6 +3,7 @@ import {
   Alert,
   AutoComplete,
   Button as AntdButton,
+  Descriptions,
   Drawer,
   Flex,
   Form,
@@ -16,6 +17,7 @@ import {
   Spin,
   Steps,
   Table,
+  Tabs,
   Tag as AntdTag,
   Typography,
   Upload,
@@ -91,9 +93,15 @@ export function ServiceManageView() {
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
+  const [editing, setEditing] = useState<AlgorithmService | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [updateResult, setUpdateResult] = useState<{ status: string; message: string; algorithm_path: string } | null>(null);
-  const [logTarget, setLogTarget] = useState<{ service: AlgorithmService; logs: string } | null>(null);
+  // 详情抽屉:配置 / 部署日志(平台侧组包上传启动异常) / 容器日志(agent 侧 stdout)三个页签
+  const [detailTarget, setDetailTarget] = useState<AlgorithmService | null>(null);
+  const [detailTab, setDetailTab] = useState("config");
+  const [deployLogText, setDeployLogText] = useState("");
+  const [containerLogText, setContainerLogText] = useState("");
+  const [detailLoading, setDetailLoading] = useState(false);
   const [validateTarget, setValidateTarget] = useState<AlgorithmService>();
   const [testDatasets, setTestDatasets] = useState<TestDataset[]>([]);
 
@@ -126,11 +134,30 @@ export function ServiceManageView() {
     return () => window.clearInterval(timer);
   }, [hasPending]);
 
-  const openLogs = async (service: AlgorithmService) => {
-    await run(async () => {
-      const result = await api.algorithmServiceLogs(service.id);
-      setLogTarget({ service, logs: result.logs });
-    });
+  /** 读取详情抽屉当前页签的日志;部署日志在平台库,容器日志来自 agent。 */
+  const fetchDetailLogs = async (service: AlgorithmService, tab: string) => {
+    setDetailLoading(true);
+    try {
+      if (tab === "deploy") {
+        const result = await api.algorithmServiceDeployLogs(service.id);
+        setDeployLogText(result.logs || "(暂无部署日志)");
+      } else if (tab === "container") {
+        const result = await api.algorithmServiceLogs(service.id);
+        setContainerLogText(result.logs || "(空)");
+      }
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : "日志读取失败";
+      if (tab === "deploy") setDeployLogText(`读取部署日志失败:${message}`);
+      else setContainerLogText(`读取容器日志失败:${message}`);
+    } finally {
+      setDetailLoading(false);
+    }
+  };
+
+  const openDetail = (service: AlgorithmService, tab: string) => {
+    setDetailTarget(service);
+    setDetailTab(tab);
+    void fetchDetailLogs(service, tab);
   };
 
   const toggleService = async (service: AlgorithmService) => {
@@ -191,10 +218,10 @@ export function ServiceManageView() {
         return (
           <Space size={4}>
             <AntdTag color={tag.color}>{tag.label}</AntdTag>
-            {item.status === "failed" && item.last_health_error && (
-              <Typography.Text type="danger" style={{ fontSize: 11 }} ellipsis={{ tooltip: item.last_health_error }}>
-                详情
-              </Typography.Text>
+            {item.status === "failed" && (
+              <AntdButton type="link" size="small" danger style={{ padding: 0, height: "auto", fontSize: 11 }} onClick={() => openDetail(item, "deploy")}>
+                查看原因
+              </AntdButton>
             )}
           </Space>
         );
@@ -206,11 +233,13 @@ export function ServiceManageView() {
       width: 300,
       render: (_, item) => (
         <Space size={4}>
+          <AntdButton type="link" size="small" onClick={() => openDetail(item, "config")}>详情</AntdButton>
+          <AntdButton type="link" size="small" disabled={busy || item.status === "creating" || item.status === "starting" || item.status === "deleting"} onClick={() => { setEditing(item); setWizardOpen(true); void refreshNodes(); }}>编辑</AntdButton>
           <AntdButton type="link" size="small" disabled={busy || (item.status !== "running" && item.status !== "stopped" && item.status !== "failed")} onClick={() => void toggleService(item)}>
             {item.status === "running" ? "停止" : "启动"}
           </AntdButton>
           <AntdButton type="link" size="small" disabled={busy || item.status !== "running"} onClick={() => void openValidate(item)}>试跑校验</AntdButton>
-          <AntdButton type="link" size="small" disabled={busy} onClick={() => void openLogs(item)}>日志</AntdButton>
+          <AntdButton type="link" size="small" disabled={busy} onClick={() => openDetail(item, "container")}>日志</AntdButton>
           <Popconfirm title={`删除服务「${item.name}」？`} description="容器与部署目录会被清理,历史测试记录不受影响。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void removeService(item)}>
             <AntdButton type="link" size="small" danger disabled={busy}>删除</AntdButton>
           </Popconfirm>
@@ -249,11 +278,13 @@ export function ServiceManageView() {
 
       <CreateServiceWizard
         open={wizardOpen}
+        editing={editing}
         models={models}
         nodes={nodes}
         busy={busy}
-        onClose={() => setWizardOpen(false)}
-        onCreated={async () => { setWizardOpen(false); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
+        onClose={() => { setWizardOpen(false); setEditing(null); }}
+        onCreated={async () => { setWizardOpen(false); setEditing(null); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
+        onSaved={async () => { setWizardOpen(false); setEditing(null); await refresh(); setNotice("服务已保存;若容器参数变化,重新部署在后台执行。"); }}
         onNotify={setNotice}
         onError={setError}
       />
@@ -269,12 +300,46 @@ export function ServiceManageView() {
       />
 
       <Drawer
-        title={`容器日志 · ${logTarget?.service.name ?? ""}`}
-        open={Boolean(logTarget)}
-        onClose={() => setLogTarget(null)}
-        width={640}
+        title={`服务详情 · ${detailTarget?.name ?? ""}`}
+        open={Boolean(detailTarget)}
+        onClose={() => setDetailTarget(null)}
+        width={760}
       >
-        <pre style={{ fontSize: 12, whiteSpace: "pre-wrap", maxHeight: "70vh", overflow: "auto" }}>{logTarget?.logs || "(空)"}</pre>
+        {detailTarget && (
+          <Tabs
+            activeKey={detailTab}
+            onChange={(key) => { setDetailTab(key); if (key !== "config") void fetchDetailLogs(detailTarget, key); }}
+            items={[
+              { key: "config", label: "配置", children: <ServiceConfigPanel service={detailTarget} models={models} nodes={nodes} /> },
+              {
+                key: "deploy",
+                label: "部署日志",
+                children: (
+                  <div>
+                    <Space style={{ marginBottom: 8 }}>
+                      <AntdButton size="small" icon={<ReloadOutlined />} loading={detailLoading} onClick={() => void fetchDetailLogs(detailTarget, "deploy")}>刷新</AntdButton>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>平台侧部署管线:组包/上传/启动/异常;容器拉取镜像与运行报错看「容器日志」</Typography.Text>
+                    </Space>
+                    <pre style={{ fontSize: 12, whiteSpace: "pre-wrap", maxHeight: "60vh", overflow: "auto", background: "#fafafa", padding: 12, borderRadius: 6 }}>{deployLogText || "(暂无部署日志)"}</pre>
+                  </div>
+                ),
+              },
+              {
+                key: "container",
+                label: "容器日志",
+                children: (
+                  <div>
+                    <Space style={{ marginBottom: 8 }}>
+                      <AntdButton size="small" icon={<ReloadOutlined />} loading={detailLoading} onClick={() => void fetchDetailLogs(detailTarget, "container")}>刷新</AntdButton>
+                      <Typography.Text type="secondary" style={{ fontSize: 12 }}>容器内服务进程 stdout/stderr(镜像拉取、启动命令报错也在这里)</Typography.Text>
+                    </Space>
+                    <pre style={{ fontSize: 12, whiteSpace: "pre-wrap", maxHeight: "60vh", overflow: "auto", background: "#fafafa", padding: 12, borderRadius: 6 }}>{containerLogText || "(空)"}</pre>
+                  </div>
+                ),
+              },
+            ]}
+          />
+        )}
       </Drawer>
 
       {validateTarget && (
@@ -288,13 +353,68 @@ export function ServiceManageView() {
   );
 }
 
-function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, onNotify, onError }: {
+/** 服务详情「配置」页签:部署配置 + 调用与解析的只读展示。 */
+function ServiceConfigPanel({ service, models, nodes }: { service: AlgorithmService; models: ModelVersion[]; nodes: DeployNode[] }) {
+  const dc = service.deploy_config || {};
+  const rc = service.request_config || {};
+  const pc = service.parse_config || {};
+  const tag = STATUS_TAGS[service.status] ?? { color: "default", label: service.status };
+  const envEntries = Object.entries(dc.env || {});
+  const typeClassMapEntries = Object.entries(pc.type_class_map || {});
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 20 }}>
+      <Descriptions
+        size="small"
+        bordered
+        column={2}
+        labelStyle={{ width: 110 }}
+        items={[
+          { key: "status", label: "状态", children: <AntdTag color={tag.color}>{tag.label}</AntdTag> },
+          { key: "model", label: "模型", children: models.find((model) => model.id === service.model_id)?.name ?? service.model_id },
+          { key: "node", label: "Agent 节点", children: nodes.find((node) => node.id === service.node_id)?.name ?? service.node_id },
+          { key: "endpoint", label: "接口地址", children: service.host ? `http://${service.host}:${service.port}` : (rc.url_template ?? "-") },
+          { key: "base_image", label: "基础镜像", children: dc.base_image || "-" },
+          { key: "container_name", label: "容器名", children: dc.container_name || "-" },
+          { key: "ports", label: "端口(宿主:容器)", children: `${service.port ?? "-"} : ${dc.container_port ?? "-"}` },
+          { key: "start_cmd", label: "启动命令", children: dc.start_cmd || "(镜像默认 ENTRYPOINT)" },
+          { key: "model_dir", label: "模型目录", children: dc.model_target_dir || "models/<tag>(工程默认)" },
+          { key: "restart", label: "重启策略", children: dc.restart_policy || "no" },
+          { key: "gpu", label: "GPU 设备", children: dc.gpu_device || "不限制" },
+          { key: "health", label: "健康超时", children: `${dc.health_timeout_s ?? 120}s` },
+          { key: "mode", label: "响应模式", children: dc.response_mode === "callback" ? "异步回调(附录N)" : "同步" },
+          { key: "created", label: "创建时间", children: service.created_at ? new Date(service.created_at).toLocaleString() : "-" },
+          { key: "health_at", label: "最近健康检查", children: service.last_health_at ? new Date(service.last_health_at).toLocaleString() : "尚未探测" },
+          { key: "health_error", label: "最近错误", span: 2, children: service.last_health_error ? <Typography.Text type="danger">{service.last_health_error}</Typography.Text> : "-" },
+        ]}
+      />
+      <Descriptions
+        size="small"
+        bordered
+        column={1}
+        labelStyle={{ width: 110 }}
+        title="调用与解析"
+        items={[
+          { key: "url", label: "接口地址模板", children: <Typography.Text copyable>{rc.url_template ?? "-"}</Typography.Text> },
+          { key: "body", label: "请求体模板", children: rc.body_template ? <pre style={{ margin: 0, fontSize: 12, whiteSpace: "pre-wrap" }}>{JSON.stringify(rc.body_template, null, 2)}</pre> : "(空)" },
+          { key: "root", label: "解析列表根", children: pc.root_path || "-" },
+          { key: "paths", label: "字段路径", children: `类别 ${pc.label_path ?? "label"} · 分数 ${pc.score_path ?? "score"} · 框 ${pc.bbox_path ?? "bbox"}(${pc.bbox_format ?? "xyxy"})` },
+          { key: "map", label: "类别映射", children: typeClassMapEntries.length ? typeClassMapEntries.map(([key, value]) => `${key}=${value}`).join("  ") : "无(同步模式用 label_path)" },
+          { key: "env", label: "环境变量", children: envEntries.length ? envEntries.map(([key, value]) => `${key}=${value}`).join("\n") : "无" },
+        ]}
+      />
+    </div>
+  );
+}
+
+function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCreated, onSaved, onNotify, onError }: {
   open: boolean;
+  editing: AlgorithmService | null;
   models: ModelVersion[];
   nodes: DeployNode[];
   busy: boolean;
   onClose: () => void;
   onCreated: () => Promise<void>;
+  onSaved: () => Promise<void>;
   onNotify: (message: string) => void;
   onError: (message: string) => void;
 }) {
@@ -325,8 +445,49 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       setUploadedModel(null);
       lastUrlDefault.current = URL_TEMPLATE_DEFAULT;
       form.resetFields();
+      return;
     }
-  }, [open, form]);
+    // 编辑模式:用服务现有配置回填表单(编辑只能换平台已有模型,不提供本地上传)
+    if (editing) {
+      const rc = editing.request_config || ({} as AlgorithmService["request_config"]);
+      const pc = editing.parse_config || ({} as AlgorithmService["parse_config"]);
+      const dc = editing.deploy_config || ({} as AlgorithmService["deploy_config"]);
+      form.setFieldsValue({
+        name: editing.name,
+        model_id: editing.model_id,
+        node_id: editing.node_id,
+        base_image: dc.base_image ?? "",
+        host_port: editing.port ?? dc.host_port ?? null,
+        container_port: dc.container_port ?? 8000,
+        start_cmd: dc.start_cmd ?? "",
+        model_target_dir: dc.model_target_dir ?? "",
+        health_timeout_s: dc.health_timeout_s ?? 120,
+        restart_policy: dc.restart_policy ?? "no",
+        gpu_device: dc.gpu_device ?? "",
+        response_mode: dc.response_mode ?? "sync",
+        callback_timeout_s: dc.callback_timeout_s ?? 120,
+        url_template: rc.url_template || URL_TEMPLATE_DEFAULT,
+        body_template: rc.body_template ? JSON.stringify(rc.body_template, null, 2) : "",
+        root_path: pc.root_path || "$.detections[*]",
+        label_path: pc.label_path || "label",
+        score_path: pc.score_path || "score",
+        bbox_path: pc.bbox_path || "bbox",
+        bbox_format: pc.bbox_format || "xyxy",
+        type_class_map: Object.entries(pc.type_class_map ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
+        env_template: Object.entries(dc.env ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
+      });
+      setModelSource("platform");
+      lastUrlDefault.current = String(rc.url_template || URL_TEMPLATE_DEFAULT);
+      if (editing.node_id) {
+        setNodeImages([]);
+        setImagesLoading(true);
+        api.listDeployNodeImages(editing.node_id)
+          .then((result) => setNodeImages(result.images || []))
+          .catch(() => setNodeImages([]))
+          .finally(() => setImagesLoading(false));
+      }
+    }
+  }, [open, editing, form]);
 
   const runPrecheck = async () => {
     setPrecheckBusy(true);
@@ -447,6 +608,42 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
       typeClassMap[key] = trimmed.slice(separator + 1).trim();
     }
     try {
+      const deployConfig = {
+        base_image: String(values.base_image ?? "").trim(),
+        // 编辑时沿用原容器名(节点/镜像变化也不改名),新建由后端生成
+        container_name: editing?.deploy_config?.container_name ?? "",
+        container_port: values.container_port ?? null,
+        host_port: values.host_port ?? null,
+        start_cmd: (values.start_cmd || "").trim(),
+        model_target_dir: (values.model_target_dir || "").trim(),
+        health_timeout_s: values.health_timeout_s ?? 120,
+        restart_policy: values.restart_policy ?? "no",
+        gpu_device: values.gpu_device?.trim() || null,
+        response_mode: values.response_mode ?? "sync",
+        callback_timeout_s: values.callback_timeout_s ?? 120,
+        // 向导不编辑该映射,编辑时沿用原值
+        task_type_map: editing?.deploy_config?.task_type_map ?? {},
+        env,
+      };
+      if (editing) {
+        await api.updateAlgorithmService(editing.id, {
+          name: values.name,
+          model_id: values.model_id,
+          node_id: values.node_id,
+          request_config: { method: "POST", url_template: values.url_template, headers: { "Content-Type": "application/json" }, body_template: bodyTemplate },
+          parse_config: {
+            root_path: values.root_path || "$.detections[*]",
+            label_path: values.label_path || "label",
+            score_path: values.score_path || "score",
+            bbox_path: values.bbox_path || "bbox",
+            bbox_format: values.bbox_format ?? "xyxy",
+            type_class_map: typeClassMap,
+          },
+          deploy_config: deployConfig,
+        });
+        await onSaved();
+        return;
+      }
       await api.createAlgorithmService({
         name: values.name,
         model_id: values.model_id,
@@ -460,25 +657,11 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
           bbox_format: values.bbox_format ?? "xyxy",
           type_class_map: typeClassMap,
         },
-        deploy_config: {
-          base_image: String(values.base_image ?? "").trim(),
-          container_name: "",
-          container_port: values.container_port ?? null,
-          host_port: values.host_port ?? null,
-          start_cmd: (values.start_cmd || "").trim(),
-          model_target_dir: (values.model_target_dir || "").trim(),
-          health_timeout_s: values.health_timeout_s ?? 120,
-          restart_policy: values.restart_policy ?? "no",
-          gpu_device: values.gpu_device?.trim() || null,
-          response_mode: values.response_mode ?? "sync",
-          callback_timeout_s: values.callback_timeout_s ?? 120,
-          task_type_map: {},
-          env,
-        },
+        deploy_config: deployConfig,
       });
       await onCreated();
     } catch (reason) {
-      onError(reason instanceof Error ? reason.message : "创建失败");
+      onError(reason instanceof Error ? reason.message : editing ? "保存失败" : "创建失败");
     }
   };
 
@@ -545,7 +728,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
 
   return (
     <Modal
-      title="新增算法服务"
+      title={editing ? "编辑算法服务" : "新增算法服务"}
       open={open}
       onCancel={onClose}
       width={800}
@@ -593,16 +776,18 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
               <AntdInput placeholder="例如:crack-detect-v3" autoFocus />
             </Form.Item>
-            <Form.Item label="模型文件来源">
-              <Segmented
-                value={modelSource}
-                onChange={(value) => setModelSource(value as "platform" | "upload")}
-                options={[
-                  { value: "platform", label: "平台选择" },
-                  { value: "upload", label: "本地上传" },
-                ]}
-              />
-            </Form.Item>
+            {!editing && (
+              <Form.Item label="模型文件来源">
+                <Segmented
+                  value={modelSource}
+                  onChange={(value) => setModelSource(value as "platform" | "upload")}
+                  options={[
+                    { value: "platform", label: "平台选择" },
+                    { value: "upload", label: "本地上传" },
+                  ]}
+                />
+              </Form.Item>
+            )}
             {modelSource === "platform" ? (
             <Form.Item name="model_id" label="算法模型(仅 ONNX / OM 可部署)" rules={[{ required: true, message: "请选择模型" }]}>
               <AntdSelect
@@ -806,7 +991,7 @@ function CreateServiceWizard({ open, models, nodes, busy, onClose, onCreated, on
             {parsedPreview && <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 140, overflow: "auto" }}>{parsedPreview}</pre>}
             <Space style={{ marginTop: 12 }}>
               <AntdButton onClick={() => setStep(0)}>上一步</AntdButton>
-              <AntdButton type="primary" loading={precheckBusy} disabled={busy} onClick={() => void precheckThenSubmit()}>开始部署</AntdButton>
+              <AntdButton type="primary" loading={precheckBusy} disabled={busy} onClick={() => void precheckThenSubmit()}>{editing ? "保存" : "开始部署"}</AntdButton>
             </Space>
           </>
         </div>

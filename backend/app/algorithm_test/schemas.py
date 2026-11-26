@@ -250,6 +250,17 @@ class AlgorithmServiceCreate(BaseModel):
     deploy_config: ServiceDeployConfig
 
 
+class AlgorithmServiceUpdate(BaseModel):
+    """编辑服务配置:全部可选,缺省保留原值;容器参数变化时后端自动重新部署。"""
+
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    model_id: str | None = Field(default=None, min_length=1)
+    node_id: str | None = Field(default=None, min_length=1)
+    request_config: ServiceRequestConfig | None = None
+    parse_config: ServiceParseConfig | None = None
+    deploy_config: ServiceDeployConfig | None = None
+
+
 class AlgorithmServiceResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

@@ -11,7 +11,9 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import traceback
 import zipfile
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -192,6 +194,34 @@ def _zip_workspace(workspace_parent: Path, archive: Path) -> None:
                 bundle.write(path, path.relative_to(workspace_parent))
 
 
+_LOG_MAX_CHARS = 60_000
+
+
+def _append_deploy_log(session_factory: sessionmaker[Session], service_id: str, message: str) -> None:
+    """追加一行平台侧部署日志(组包/上传/启动/异常);超长时保留最近内容。"""
+
+    line = f"[{datetime.now().strftime('%m-%d %H:%M:%S')}] {message}"
+    with session_factory() as session:
+        service = session.get(AlgorithmService, service_id)
+        if service is None:
+            return
+        merged = f"{(service.deploy_log or '').rstrip()}\n{line}".strip()
+        if len(merged) > _LOG_MAX_CHARS:
+            merged = f"(…历史日志已截断…)\n{merged[-_LOG_MAX_CHARS:]}"
+        service.deploy_log = merged
+        session.commit()
+
+
+def deploy_logs(session: Session, service_id: str) -> str:
+    """平台侧部署日志全文(与 agent 容器日志分开)。"""
+
+    return get_service(session, service_id).deploy_log or ""
+
+
+# 这些字段变化必须重新部署(容器参数);调用/解析配置运行时直读 DB,改了即时生效无需重建
+_DEPLOY_INFRA_KEYS = ("base_image", "container_name", "container_port", "start_cmd", "model_target_dir", "health_timeout_s", "restart_policy", "gpu_device", "env")
+
+
 def create_service(
     session_factory: sessionmaker[Session],
     storage: Storage,
@@ -245,10 +275,116 @@ def create_service(
         session.refresh(service)
         service_id = service.id
 
+    _append_deploy_log(session_factory, service_id, (
+        f"开始部署:模型={model.name} {model.version}({model.format.upper()})"
+        f" 节点={node.get('name')} 镜像={config['base_image']}"
+        f" 宿主端口={resolved_port} 容器名={config['container_name']}"
+    ))
     threading.Thread(target=_deploy_job, args=(session_factory, storage, settings, service_id), daemon=True, name=f"algo-deploy-{service_id}").start()
 
     with session_factory() as session:
         return get_service(session, service_id)
+
+
+def update_service(
+    session_factory: sessionmaker[Session],
+    storage: Storage,
+    settings: Settings,
+    service_id: str,
+    *,
+    name: str | None = None,
+    model_id: str | None = None,
+    node_id: str | None = None,
+    request_config: dict | None = None,
+    parse_config: dict | None = None,
+    deploy_config: dict | None = None,
+    port: int | None = None,
+) -> AlgorithmService:
+    """编辑服务配置;容器参数(model/节点/镜像/端口等)变化时自动重新部署。
+
+    仅调用与解析配置变化时只落库——这两类配置运行时直读 DB,无需重建容器。
+    """
+
+    redeploy = False
+    with session_factory() as session:
+        service = get_service(session, service_id)
+        if service.status in ("creating", "starting", "deleting"):
+            raise ConflictError("algorithm_service_busy", "服务正在部署或删除中,请稍后再编辑。")
+        if name is not None and name != service.name:
+            duplicate = session.scalar(select(AlgorithmService).where(AlgorithmService.name == name, AlgorithmService.id != service_id))
+            if duplicate is not None:
+                raise ConflictError("algorithm_service_name_exists", "同名算法服务已存在。")
+            service.name = name
+        if model_id is not None and model_id != service.model_id:
+            model = session.get(ModelVersion, model_id)
+            if model is None:
+                raise NotFoundError("model_not_found", "Model was not found.")
+            if model.format not in ("onnx", "om"):
+                raise ValidationError("model_format_unsupported", "部署要求 ONNX 或 OM 格式;请先导出/转换。")
+            service.model_id = model_id
+        if node_id is not None and node_id != service.node_id:
+            node = find_node(settings, node_id)
+            check_node_services(node)
+            service.node_id = node_id
+            service.host = _node_host(node)
+            service.port = _allocate_port(session, settings, node, None)  # 换节点必须重新分配端口
+            redeploy = True
+        if request_config is not None:
+            # 局部更新:只覆盖请求里出现的键,未带的保留原值
+            service.request_config = {**(service.request_config or {}), **request_config}
+        if parse_config is not None:
+            service.parse_config = {**(service.parse_config or {}), **parse_config}
+        if deploy_config is not None:
+            old = dict(service.deploy_config or {})
+            patch = dict(deploy_config)
+            infra_changed = False
+            if port is not None:
+                if int(port) != int(service.port or 0):
+                    service.port = _allocate_port(session, settings, find_node(settings, service.node_id), int(port))
+                    infra_changed = True
+                patch["host_port"] = service.port
+            else:
+                patch.pop("host_port", None)  # 未指定端口:沿用已分配端口
+            new = {**old, **patch}
+            infra_changed = infra_changed or any(
+                key in patch and (old.get(key) or None) != (patch.get(key) or None) for key in _DEPLOY_INFRA_KEYS
+            )
+            if infra_changed:
+                ensure_service_source(settings.algorithm_deploy_source_dir)
+                if not str(new.get("base_image") or "").strip():
+                    raise ValidationError("algorithm_deploy_base_image_denied", "必须指定基础镜像。")
+                if settings.algorithm_deploy_base_images and new["base_image"] not in settings.algorithm_deploy_base_images:
+                    raise ValidationError("algorithm_deploy_base_image_denied", f"镜像 {new['base_image']} 不在白名单内。")
+            service.deploy_config = new
+            redeploy = redeploy or infra_changed
+        elif port is not None and int(port) != int(service.port or 0):
+            service.port = _allocate_port(session, settings, find_node(settings, service.node_id), int(port))
+            service.deploy_config = {**service.deploy_config, "host_port": service.port}
+            redeploy = True
+        if redeploy:
+            service.status = "creating"
+            service.last_health_error = None
+        session.commit()
+        session.refresh(service)
+
+    if redeploy:
+        _append_deploy_log(session_factory, service_id, f"===== 配置变更,重新部署 {datetime.now().strftime('%Y-%m-%d %H:%M:%S')} =====")
+        threading.Thread(target=_redeploy_job, args=(session_factory, storage, settings, service_id), daemon=True, name=f"algo-redeploy-{service_id}").start()
+    with session_factory() as session:
+        return get_service(session, service_id)
+
+
+def _redeploy_job(session_factory: sessionmaker[Session], storage: Storage, settings: Settings, service_id: str) -> None:
+    """重新部署:先尽力清掉节点上的旧容器,再走完整部署管线。"""
+
+    try:
+        with session_factory() as session:
+            node = find_node(settings, get_service(session, service_id).node_id)
+        remote_client.delete_service(node, f"svc_{service_id}")
+        _append_deploy_log(session_factory, service_id, "旧容器已清理")
+    except Exception as exc:  # noqa: BLE001 - 旧容器可能不存在,不影响重部署
+        _append_deploy_log(session_factory, service_id, f"旧容器清理跳过:{exc.__class__.__name__}")
+    _deploy_job(session_factory, storage, settings, service_id)
 
 
 def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settings: Settings, service_id: str) -> None:
@@ -262,6 +398,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             session.commit()
 
     workspace_root = _service_workspace(storage, service_id)
+    last_stage = ""
     try:
         with session_factory() as session:
             service = get_service(session, service_id)
@@ -271,6 +408,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             classes = _model_classes(session, model)
             tag = sanitize_tag(f"{model.name}-{service.id[-8:]}")
             config = service.deploy_config
+            last_stage = "组包"
             build_workspace(
                 _service_workspace(storage, service_id),
                 settings.algorithm_deploy_source_dir,
@@ -284,12 +422,15 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
                 img_size=640,
                 model_rel_dir=str(config.get("model_target_dir") or ""),
             )
+        _append_deploy_log(session_factory, service_id, f"部署包组包完成 tag={tag} 模型目录={config.get('model_target_dir') or f'models/{tag}'}")
         update(status="starting")
 
         # 部署包:workspace 目录(common_service_onnx/ + logs/)整体 zip
         archive = workspace_root / "package.zip"
         _zip_workspace(workspace_root, archive)
+        _append_deploy_log(session_factory, service_id, f"部署包打包完成({archive.stat().st_size // 1024} KB),上传至节点 {node.get('name')}")
 
+        last_stage = "创建容器"
         remote_client.create_service(node, {
             "service_id": f"svc_{service_id}",
             "name": config["container_name"],
@@ -302,14 +443,23 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             "env": config.get("env") or {},
             "health_timeout_s": config["health_timeout_s"],
         })
+        last_stage = "上传部署包"
         remote_client.upload_workspace(node, f"svc_{service_id}", archive)
+        last_stage = "启动容器"
         remote_client.start_service(node, f"svc_{service_id}")
+        _append_deploy_log(session_factory, service_id, f"容器已启动,等待健康探测(超时 {config['health_timeout_s']}s,镜像拉取/启动异常见容器日志)")
         # 轮询 agent 直到终态(健康探测在 agent 侧完成)
         deadline = time.monotonic() + max(60, int(config["health_timeout_s"]) + 60)
         final = "failed"
         error = "部署状态轮询超时。"
+        seen_stage = ""
         while time.monotonic() < deadline:
             status_payload = remote_client.service_status(node, f"svc_{service_id}")
+            remote_status = str(status_payload.get("status") or "")
+            if remote_status and remote_status != seen_stage:
+                seen_stage = remote_status
+                detail = f"({status_payload.get('error')})" if status_payload.get("error") else ""
+                _append_deploy_log(session_factory, service_id, f"健康探测:agent 状态 {remote_status}{detail}")
             if status_payload.get("status") == "running":
                 final, error = "running", None
                 break
@@ -318,9 +468,15 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
                 break
             time.sleep(3)
         update(status=final, last_health_at=utc_now(), last_health_error=error)
+        if final == "running":
+            _append_deploy_log(session_factory, service_id, f"部署完成,服务已运行:http://{_node_host(node)}:{host_port}")
+        else:
+            _append_deploy_log(session_factory, service_id, f"部署失败:{error}")
     except Exception as exc:  # noqa: BLE001 - 失败必须落到状态
         logger.warning("算法服务 %s 部署失败:%s", service_id, exc)
         update(status="failed", last_health_error=str(exc)[:800])
+        _append_deploy_log(session_factory, service_id, f"部署失败({last_stage or '准备'}阶段):{exc}")
+        _append_deploy_log(session_factory, service_id, traceback.format_exc().strip()[-1500:])
     finally:
         # 部署产物已上传 agent,本地暂存清掉
         remove_workspace(workspace_root / "common_service_onnx")

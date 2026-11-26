@@ -474,9 +474,32 @@ export const api = {
   }) => request<AlgorithmService>("/api/algorithm-test/services", json(payload)),
   precheckAlgorithmService: (payload: { model_id: string; node_id: string; base_image: string; port?: number | null }) =>
     request<ServicePrecheckResult>("/api/algorithm-test/services/precheck", json(payload)),
+  updateAlgorithmService: (serviceId: string, payload: {
+    name?: string;
+    model_id?: string;
+    node_id?: string;
+    request_config?: { method?: string; url_template: string; headers?: Record<string, string>; body_template?: Record<string, unknown> | null };
+    parse_config?: { root_path?: string; label_path?: string; score_path?: string; bbox_path?: string; bbox_format?: string; polygon_path?: string | null; type_class_map?: Record<string, string> };
+    deploy_config?: {
+      base_image?: string;
+      container_name?: string;
+      container_port?: number | null;
+      host_port?: number | null;
+      start_cmd?: string;
+      model_target_dir?: string;
+      health_timeout_s?: number;
+      restart_policy?: string;
+      gpu_device?: string | null;
+      response_mode?: string;
+      callback_timeout_s?: number;
+      task_type_map?: Record<string, string>;
+      env?: Record<string, string>;
+    };
+  }) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}`, json(payload, "PATCH")),
   startAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/start`, json({})),
   stopAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}/stop`, json({})),
   algorithmServiceLogs: (serviceId: string, tail = 400) => request<{ service_id: string; logs: string }>(`/api/algorithm-test/services/${serviceId}/logs?tail=${tail}`),
+  algorithmServiceDeployLogs: (serviceId: string) => request<{ service_id: string; logs: string }>(`/api/algorithm-test/services/${serviceId}/deploy-logs`),
   deleteAlgorithmService: (serviceId: string) => request<void>(`/api/algorithm-test/services/${serviceId}`, { method: "DELETE" }),
   validateAlgorithmService: (serviceId: string, payload: { test_dataset_id: string; image_id: string; confidence?: number; iou?: number }) =>
     request<ServiceValidateResult>(`/api/algorithm-test/services/${serviceId}/validate`, json(payload)),

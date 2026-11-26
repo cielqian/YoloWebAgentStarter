@@ -115,6 +115,19 @@ def _wait_status(client: TestClient, service_id: str, expected: set[str], timeou
     return payload
 
 
+def _wait_deploy_log(client: TestClient, service_id: str, fragment: str, timeout: float = 10.0) -> str:
+    """部署日志由后台线程异步追加:轮询等待指定片段出现。"""
+
+    deadline = time.monotonic() + timeout
+    logs = ""
+    while time.monotonic() < deadline:
+        logs = client.get(f"/api/algorithm-test/services/{service_id}/deploy-logs").json()["logs"]
+        if fragment in logs:
+            return logs
+        time.sleep(0.2)
+    return logs
+
+
 def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
     _configure_settings(client, tmp_path, monkeypatch)
     node_id = _add_node(client, monkeypatch)
@@ -189,6 +202,119 @@ def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake
     payload = _wait_status(client, response.json()["id"], {"failed"})
     assert payload["status"] == "failed"
     assert "agent 拒绝" in (payload["last_health_error"] or "")
+
+    # 部署日志记录异常:阶段 + 原因 + 堆栈
+    logs = _wait_deploy_log(client, response.json()["id"], "ValidationError")
+    assert "部署失败" in logs
+    assert "agent 拒绝" in logs
+    assert "Traceback" in logs or "ValidationError" in logs
+
+
+def _create_running_service(client: TestClient, fake_agent: dict, node_id: str, name: str = "crack-detect-v3", port: int = 20011) -> str:
+    """创建服务并等到 running,返回服务 id。"""
+
+    response = client.post("/api/algorithm-test/services", json={
+        "name": name,
+        "model_id": "mdl1",
+        "node_id": node_id,
+        "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
+        "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
+        "deploy_config": {"base_image": "pytorch:2.3.1", "container_port": 8000, "host_port": port, "start_cmd": "uvicorn app:app --port 8000", "health_timeout_s": 5},
+    })
+    assert response.status_code == 201, response.text
+    service_id = response.json()["id"]
+    fake_agent["state"]["status"] = "running"
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+    return service_id
+
+
+def test_update_service_config_only_takes_effect_without_redeploy(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """仅改名称/调用/解析配置:即时落库,不触发重新部署。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+
+    response = client.patch(f"/api/algorithm-test/services/{service_id}", json={
+        "name": "crack-detect-v4",
+        "parse_config": {"root_path": "$.results[*]", "label_path": "type", "score_path": "conf", "bbox_path": "box", "bbox_format": "xyxy"},
+    })
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    assert payload["name"] == "crack-detect-v4"
+    assert payload["status"] == "running"
+    assert payload["parse_config"]["root_path"] == "$.results[*]"
+    assert "delete" not in fake_agent["calls"]
+
+    # 局部更新:只传 label_path,其余解析配置保留上一行的修改
+    partial = client.patch(f"/api/algorithm-test/services/{service_id}", json={"parse_config": {"label_path": "label"}})
+    assert partial.status_code == 200
+    assert partial.json()["parse_config"]["root_path"] == "$.results[*]"
+    assert partial.json()["parse_config"]["label_path"] == "label"
+
+    # 同名服务不存在时才允许改名;再改回原名不与自己冲突
+    conflict = client.patch(f"/api/algorithm-test/services/{service_id}", json={"name": "crack-detect-v4"})
+    assert conflict.status_code == 200
+
+
+def test_update_service_name_conflict_rejected(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    first = _create_running_service(client, fake_agent, node_id, name="svc-first")
+    second = _create_running_service(client, fake_agent, node_id, name="svc-second", port=20012)
+
+    response = client.patch(f"/api/algorithm-test/services/{second}", json={"name": "svc-first"})
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "algorithm_service_name_exists"
+    assert client.get(f"/api/algorithm-test/services/{first}").json()["name"] == "svc-first"
+
+
+def test_update_service_infra_change_redeploys_with_logs(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """改基础镜像(容器参数):自动清旧容器并重新部署,部署日志记录全过程。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+
+    response = client.patch(f"/api/algorithm-test/services/{service_id}", json={
+        "deploy_config": {"base_image": "pytorch:2.4.0", "container_port": 8000, "start_cmd": "uvicorn app:app --port 8000", "health_timeout_s": 5},
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] in ("creating", "starting")
+
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+    assert payload["deploy_config"]["base_image"] == "pytorch:2.4.0"
+    # 未传 host_port/response_mode:沿用原值,不重置
+    allocated_port = payload["port"]
+    assert payload["deploy_config"]["host_port"] == allocated_port
+    assert payload["deploy_config"]["response_mode"] == "sync"
+    assert fake_agent["calls"]["delete"] == f"svc_{service_id}"
+
+    logs = _wait_deploy_log(client, service_id, "部署完成")
+    assert "配置变更,重新部署" in logs
+    assert "旧容器已清理" in logs
+    assert "部署完成" in logs
+
+
+def test_update_service_rejected_while_deploying(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """部署进行中(creating)不允许编辑。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        service = session.get(AlgorithmService, service_id)
+        service.status = "creating"
+        session.commit()
+    response = client.patch(f"/api/algorithm-test/services/{service_id}", json={"name": "busy-svc-renamed"})
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "algorithm_service_busy"
+    with session_factory() as session:
+        session.get(AlgorithmService, service_id).status = "running"
+        session.commit()
 
 
 def test_precheck_rejects_pt_model(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:

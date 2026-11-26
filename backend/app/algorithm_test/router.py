@@ -19,6 +19,7 @@ from app.algorithm_test import expected_annotations as test_annotations
 from app.algorithm_test.ftp_import import request_cancel as request_import_cancel, run_async_test_import
 from app.algorithm_test.schemas import (
     AlgorithmServiceCreate,
+    AlgorithmServiceUpdate,
     AlgorithmServiceResponse,
     ParsedDetection,
     ReplaceTestAnnotationsRequest,
@@ -357,6 +358,41 @@ def post_service(
 def get_service(service_id: str, session: Session = Depends(get_session), settings: Settings = Depends(get_settings)) -> AlgorithmServiceResponse:
     service = deploy_service.get_service(session, service_id)
     return AlgorithmServiceResponse.model_validate(deploy_service.sync_service_status(session, settings, service))
+
+
+@router.patch("/services/{service_id}", response_model=AlgorithmServiceResponse)
+def patch_service(
+    service_id: str,
+    payload: AlgorithmServiceUpdate,
+    request: Request,
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+    settings: Settings = Depends(get_settings),
+) -> AlgorithmServiceResponse:
+    """编辑服务配置;容器参数变化时自动重新部署,仅调用/解析变化则即时生效。"""
+
+    service = deploy_service.update_service(
+        request.app.state.database.session_factory,
+        storage,
+        settings,
+        service_id,
+        name=payload.name,
+        model_id=payload.model_id,
+        node_id=payload.node_id,
+        # exclude_unset:PATCH 只更新显式传入的键,其余配置保留原值
+        request_config=payload.request_config.model_dump(exclude_unset=True) if payload.request_config else None,
+        parse_config=payload.parse_config.model_dump(exclude_unset=True) if payload.parse_config else None,
+        deploy_config=payload.deploy_config.model_dump(exclude_unset=True) if payload.deploy_config else None,
+        port=payload.deploy_config.host_port if payload.deploy_config else None,
+    )
+    return AlgorithmServiceResponse.model_validate(service)
+
+
+@router.get("/services/{service_id}/deploy-logs")
+def get_service_deploy_logs(service_id: str, session: Session = Depends(get_session)):
+    """平台侧部署日志(组包/上传/启动/异常),与容器日志分开。"""
+
+    return {"service_id": service_id, "logs": deploy_service.deploy_logs(session, service_id)}
 
 
 @router.post("/services/{service_id}/start", response_model=AlgorithmServiceResponse)

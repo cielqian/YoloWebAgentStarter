@@ -708,6 +708,8 @@ class AlgorithmService(Base, TimestampMixin):
     container_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     last_health_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
     last_health_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # 平台侧部署管线日志(组包/上传/启动/健康探测/异常),与 agent 容器日志分开
+    deploy_log: Mapped[str | None] = mapped_column(Text, nullable=True)
 
     model: Mapped["ModelVersion"] = relationship()
 
