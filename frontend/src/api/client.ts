@@ -466,17 +466,17 @@ export const api = {
   getAlgorithmService: (serviceId: string) => request<AlgorithmService>(`/api/algorithm-test/services/${serviceId}`),
   createAlgorithmService: (payload: {
     name: string;
-    model_id: string;
+    algo_name: string;
     node_id: string;
     request_config: ServiceRequestConfig;
     parse_config: ServiceParseConfig;
     deploy_config: ServiceDeployConfig;
   }) => request<AlgorithmService>("/api/algorithm-test/services", json(payload)),
-  precheckAlgorithmService: (payload: { model_id: string; node_id: string; base_image: string; port?: number | null }) =>
+  precheckAlgorithmService: (payload: { algo_name: string; node_id: string; base_image: string; port?: number | null }) =>
     request<ServicePrecheckResult>("/api/algorithm-test/services/precheck", json(payload)),
   updateAlgorithmService: (serviceId: string, payload: {
     name?: string;
-    model_id?: string;
+    algo_name?: string;
     node_id?: string;
     request_config?: { method?: string; url_template: string; headers?: Record<string, string>; body_template?: Record<string, unknown> | null };
     parse_config?: { root_path?: string; label_path?: string; score_path?: string; bbox_path?: string; bbox_format?: string; polygon_path?: string | null; type_class_map?: Record<string, string> };
@@ -506,15 +506,6 @@ export const api = {
   listDeployNodes: () => request<DeployNode[]>("/api/algorithm-test/deploy/nodes"),
   listDeployNodeImages: (nodeId: string) =>
     request<{ images: Array<{ name: string; id: string; size: string }> }>(`/api/algorithm-test/deploy/nodes/${nodeId}/images`),
-  uploadModelForService: async (file: File, name: string, version: string, taskType?: string) => {
-    const form = new FormData();
-    form.append("file", file);
-    const params = new URLSearchParams({ name, version });
-    if (taskType) params.set("task_type", taskType);
-    return uploadForm<{ id: string; name: string; version: string; format: string }>(
-      `/api/algorithm-test/models/upload?${params.toString()}`, form,
-    );
-  },
   createDeployNode: (name: string, url: string, token: string) =>
     request<TrainingNode>("/api/algorithm-test/deploy/nodes", json({ name, url, token, enabled: true })),
   deleteDeployNode: (nodeId: string) => request<void>(`/api/algorithm-test/deploy/nodes/${nodeId}`, { method: "DELETE" }),

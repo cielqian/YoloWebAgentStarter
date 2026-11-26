@@ -28,7 +28,8 @@ import { ServiceManageView } from "./ServiceManageView";
 const service = {
   id: "asvc-1",
   name: "crack-detect-v3",
-  model_id: "mdl1",
+  algo_name: "blade_crack",
+  model_id: null,
   node_id: "node-1",
   host: "10.20.1.15",
   port: 20011,
@@ -156,7 +157,7 @@ describe("ServiceManageView 算法服务管理", () => {
     const step1 = document.body.textContent ?? "";
     expect(step1).toContain("节点与容器配置");
     expect(step1).toContain("调用与解析");
-    expect(step1).toContain("模型在容器内的目录");
+    expect(step1).toContain("算法服务名");
     expect(step1).toContain("基础运行镜像");
     // 进入第二步:占位符 + 对象树
     clickByText("下一步:调用与解析");
@@ -183,7 +184,7 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(document.body.textContent).toContain("设为类别");
   });
 
-  /** 走完第一步必填项(名称/模型/节点/镜像),进入第二步。 */
+  /** 走完第一步必填项(名称/算法服务名/节点/镜像),进入第二步。 */
   const fillStep1AndAdvance = async () => {
     apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
     render();
@@ -191,12 +192,11 @@ describe("ServiceManageView 算法服务管理", () => {
     clickByText("新增服务");
     await act(async () => {});
     setInputValue("例如:crack-detect-v3", "svc-e2e");
-    pickSelectOption(0, "yolo11n-crack");
+    setInputValue("例如:blade_crack", "blade_crack");
+    pickSelectOption(0, "node-01");
     await act(async () => {});
-    pickSelectOption(1, "node-01");
     await act(async () => {});
-    await act(async () => {});
-    pickSelectOption(2, "pytorch:2.3.1");
+    pickSelectOption(1, "pytorch:2.3.1");
     clickByText("下一步:调用与解析");
     await act(async () => {});
   };
@@ -207,7 +207,7 @@ describe("ServiceManageView 算法服务管理", () => {
     await fillStep1AndAdvance();
     clickByText("开始部署");
     await act(async () => {});
-    expect(apiMocks.precheckAlgorithmService).toHaveBeenCalledWith({ model_id: "mdl1", node_id: "node-1", base_image: "pytorch:2.3.1", port: null });
+    expect(apiMocks.precheckAlgorithmService).toHaveBeenCalledWith({ algo_name: "blade_crack", node_id: "node-1", base_image: "pytorch:2.3.1", port: null });
     expect(apiMocks.createAlgorithmService).toHaveBeenCalled();
     const payload = apiMocks.createAlgorithmService.mock.calls[0][0];
     expect(payload.name).toBe("svc-e2e");
@@ -223,29 +223,27 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(document.body.textContent).toContain("预检未通过:端口被占用");
   });
 
-  it("新增向导:本地上传模式未上传模型时,开始部署弹回第一步且不调预检", async () => {
+  it("新增向导:算法服务名缺失时开始部署弹回第一步且不调预检", async () => {
     apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
     render();
     await act(async () => {});
     clickByText("新增服务");
     await act(async () => {});
     setInputValue("例如:crack-detect-v3", "svc-e2e");
-    // 切到本地上传:模型 Form.Item 卸载,store 里没有 model_id
-    const segItem = Array.from(document.body.querySelectorAll(".ant-segmented-item")).find((item) => (item.textContent ?? "").includes("本地上传")) as HTMLElement;
-    expect(segItem).toBeTruthy();
-    act(() => { ((segItem.querySelector("input") ?? segItem) as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-    await act(async () => {});
-    pickSelectOption(1, "node-01"); // 上传模式下下拉序:0=任务类型,1=节点,2=镜像
+    // 不填算法服务名
+    pickSelectOption(0, "node-01");
     await act(async () => {});
     await act(async () => {});
-    pickSelectOption(2, "pytorch:2.3.1");
+    pickSelectOption(1, "pytorch:2.3.1");
     clickByText("下一步:调用与解析");
     await act(async () => {});
     clickByText("开始部署");
     await act(async () => {});
     expect(apiMocks.precheckAlgorithmService).not.toHaveBeenCalled();
     expect(apiMocks.createAlgorithmService).not.toHaveBeenCalled();
-    expect(document.body.textContent).toContain("请先完成必填项:模型");
+    // 弹回第一步
+    expect(document.body.textContent).toContain("基础运行镜像");
+    expect(document.body.textContent).toContain("请输入算法服务名");
   });
 
   it("日志按钮打开详情抽屉的容器日志页签", async () => {
@@ -292,7 +290,7 @@ describe("ServiceManageView 算法服务管理", () => {
     await act(async () => {});
     expect(apiMocks.updateAlgorithmService).toHaveBeenCalledWith("asvc-1", expect.objectContaining({
       name: "crack-detect-v3",
-      model_id: "mdl1",
+      algo_name: "blade_crack",
       node_id: "node-1",
     }));
     const payload = apiMocks.updateAlgorithmService.mock.calls[0][1];

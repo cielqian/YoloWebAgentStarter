@@ -230,7 +230,7 @@ class ServiceDeployConfig(BaseModel):
     host_port: int | None = Field(default=None, ge=1, le=65535)
     # 空 = 使用镜像自带 ENTRYPOINT/CMD(如 goldwind runtime 镜像);非空以 sh -c 执行
     start_cmd: str = Field(default="", max_length=2048)
-    # 模型在容器内 /workspace(common_service_onnx)下的相对目录;空 = 工程默认 models/<tag>
+    # 旧字段:模型目录现由算法服务名决定(models/<算法服务名>),仅旧数据兼容保留
     model_target_dir: str = Field(default="", max_length=512)
     health_timeout_s: int = Field(default=120, ge=1, le=3600)
     restart_policy: Literal["no", "on-failure", "always", "unless-stopped"] = "no"
@@ -243,7 +243,8 @@ class ServiceDeployConfig(BaseModel):
 
 class AlgorithmServiceCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    model_id: str = Field(min_length=1)
+    # 算法服务名:SVN models/ 与 FTP ipp/suanfa_ipp/ 下的算法目录名,部署时按它拉代码+模型
+    algo_name: str = Field(min_length=1, max_length=255)
     node_id: str = Field(min_length=1)
     request_config: ServiceRequestConfig
     parse_config: ServiceParseConfig = Field(default_factory=ServiceParseConfig)
@@ -254,7 +255,7 @@ class AlgorithmServiceUpdate(BaseModel):
     """编辑服务配置:全部可选,缺省保留原值;容器参数变化时后端自动重新部署。"""
 
     name: str | None = Field(default=None, min_length=1, max_length=255)
-    model_id: str | None = Field(default=None, min_length=1)
+    algo_name: str | None = Field(default=None, min_length=1, max_length=255)
     node_id: str | None = Field(default=None, min_length=1)
     request_config: ServiceRequestConfig | None = None
     parse_config: ServiceParseConfig | None = None
@@ -266,7 +267,8 @@ class AlgorithmServiceResponse(BaseModel):
 
     id: str
     name: str
-    model_id: str
+    algo_name: str | None
+    model_id: str | None
     node_id: str
     host: str | None
     port: int | None
@@ -281,7 +283,7 @@ class AlgorithmServiceResponse(BaseModel):
 
 
 class ServicePrecheckRequest(BaseModel):
-    model_id: str = Field(min_length=1)
+    algo_name: str = Field(min_length=1, max_length=255)
     node_id: str = Field(min_length=1)
     base_image: str = Field(min_length=1, max_length=255)
     port: int | None = Field(default=None, ge=1, le=65535)

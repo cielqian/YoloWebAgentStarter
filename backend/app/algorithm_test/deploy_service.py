@@ -1,7 +1,13 @@
-"""算法服务的平台侧编排:模型 → 部署包 → compute-agent 容器,以及生命周期代理。
+"""算法服务的平台侧编排:算法服务名 → SVN 工程化代码 + FTP 模型 → 部署包 → compute-agent 容器。
 
-数据落在 algorithm_services 表(P1 迁移 0040 已建);对节点的所有交互走
-algorithm_deploy.remote_client,部署包组装用 algorithm_deploy.templates。
+部署管线(用户需求 2026-11):按服务配置的「算法服务名」,
+1. 从 SVN 拉最新工程化代码 common_service_onnx(稀疏检出/增量更新,只含该算法的 models 子树);
+2. 从 FTP ipp/suanfa_ipp/<算法服务名>/ 拉最新 .om/.onnx/.rknn 模型文件,
+   覆盖写入工程 models/<算法服务名>/;
+3. 打包上传 agent 启动容器(goldwind runtime 镜像 ENTRYPOINT = /workspace/launcher.py)。
+
+数据落在 algorithm_services 表(P1 迁移 0040 已建;0044 起 model_id 仅旧数据保留,
+新增 algo_name 列);对节点的所有交互走 algorithm_deploy.remote_client。
 状态机:creating → starting → running / stopped / failed;部署在后台线程执行,
 每次查询会从 agent 拉取真实状态做惰性同步(节点离线时保留库内状态)。
 """
@@ -9,6 +15,8 @@ algorithm_deploy.remote_client,部署包组装用 algorithm_deploy.templates。
 from __future__ import annotations
 
 import logging
+import shutil
+import subprocess
 import threading
 import time
 import traceback
@@ -22,13 +30,14 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.algorithm_deploy import remote_client
-from app.algorithm_deploy.templates import build_workspace, ensure_service_source, remove_workspace, sanitize_tag
+from app.algorithm_deploy.templates import remove_workspace
 from app.core.config import Settings
 from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.ids import new_id
-from app.core.models import AlgorithmService, ClassLabel, ModelVersion
+from app.core.models import AlgorithmService
 from app.core.storage import Storage
 from app.core.time import utc_now
+from app.ftp.service import FtpService, join_ftp_path
 from app.settings.service import SettingsService
 from app.training.runtime.remote_nodes import RemoteNodeUnavailable, fetch_node_snapshot
 
@@ -69,27 +78,15 @@ def check_node_services(node: dict[str, Any]) -> dict[str, Any]:
     return payload
 
 
-def _model_classes(session: Session, model: ModelVersion) -> list[str]:
-    """部署组包的类别表(仅 inferencer 模板的默认映射,非测试比对依据):
+def _validate_algo_name(value: str) -> str:
+    """算法服务名:去空白;必须是目录名(SVN models/ 与 FTP ipp/suanfa_ipp/ 下的算法目录)。"""
 
-    - 模型自带(历史手动上传,存 metrics_json.classes)优先;
-    - 否则若关联训练数据集,取其类别库;
-    - 都没有则返回空列表——inferencer 模板对越界 index 已容错(输出 str(index)),
-      端到端比对的类别权威来源是测试数据集的标注,与服务内部映射无关。
-    """
-
-    embedded = (model.metrics_json or {}).get("classes")
-    if isinstance(embedded, list) and embedded:
-        return [str(item) for item in embedded]
-    if model.dataset_id:
-        rows = list(
-            session.scalars(
-                select(ClassLabel).where(ClassLabel.dataset_id == model.dataset_id).order_by(ClassLabel.class_index)
-            )
-        )
-        if rows:
-            return [item.name for item in rows]
-    return []
+    cleaned = (value or "").strip()
+    if not cleaned:
+        raise ValidationError("algorithm_name_missing", "必须填写算法服务名。")
+    if "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+        raise ValidationError("algorithm_name_invalid", "算法服务名不能包含路径分隔符。")
+    return cleaned
 
 
 def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], requested: int | None, exclude: set[int] | None = None) -> int:
@@ -132,7 +129,7 @@ def _is_port_conflict(message: str) -> bool:
 _DEFAULT_CONTAINER_PORT = 20012
 
 
-def _deploy_config_defaults(deploy_config: dict, model: ModelVersion, port: int) -> dict:
+def _deploy_config_defaults(deploy_config: dict, port: int) -> dict:
     config = dict(deploy_config or {})
     config.setdefault("base_image", "")
     config.setdefault("container_name", "")
@@ -147,35 +144,200 @@ def _deploy_config_defaults(deploy_config: dict, model: ModelVersion, port: int)
     return config
 
 
-def precheck(session: Session, settings: Settings, model_id: str, node_id: str, base_image: str, port: int | None) -> dict[str, Any]:
-    """创建前的启动预检:模型格式/节点能力/镜像白名单/端口,返回预检结果。"""
+def _svn_command(settings: Settings, *args: str) -> list[str]:
+    command = ["svn", *args, "--non-interactive", "--no-auth-cache"]
+    if settings.algorithm_svn_username:
+        command += ["--username", settings.algorithm_svn_username]
+    if settings.algorithm_svn_password:
+        command += ["--password", settings.algorithm_svn_password]
+    command += ["--trust-server-cert"]
+    return command
+
+
+def _svn_refresh(settings: Settings, destination: Path, algo_name: str, timeout: float = 1800.0) -> str:
+    """把 SVN 工程化代码同步到 destination(工作副本),返回版本号文本。
+
+    - 首次:稀疏检出(--depth immediates 拿顶层骨架)→ 全量更新除 models 外的顶层条目
+      → models 只更新目标算法子树。工程全量 2.3GB(66 个算法的模型都在 SVN 里),
+      稀疏检出把首次拉取压缩到只含本服务需要的代码 + models/<算法名>。
+    - 后续:svn update 增量(工作副本 ambient depth 不变,只拉已有子树的变更),
+      --accept mine-full 保证 FTP 覆盖过的模型二进制不被回滚。
+    """
+
+    if not str(settings.algorithm_svn_url or "").strip():
+        raise ValidationError("algorithm_svn_unconfigured", "未配置算法工程 SVN 地址(YWA_ALGO_SVN_URL)。")
+    url = str(settings.algorithm_svn_url).rstrip("/")
+    try:
+        if (destination / ".svn").is_dir():
+            _run_svn_update(settings, ["update", str(destination)], timeout, extra=["--accept", "mine-full"])
+            _prune_other_algo_subtrees(settings, destination, algo_name, timeout)
+            # 编辑过算法服务名:新算法的 models 子树不在工作副本里,补拉
+            # (--set-depth 才能把已收空/未物化的条目展开,--depth 只做限制)
+            if not (destination / "models" / algo_name).is_dir():
+                _run_svn_update(settings, ["update", "--set-depth", "infinity", str(destination / "models" / algo_name)], timeout)
+        else:
+            destination.mkdir(parents=True, exist_ok=True)
+            _run_svn_update(settings, ["checkout", "--force", "--depth", "immediates", url, str(destination)], timeout)
+            # 顶层条目是深度占位:除 models 外全量展开
+            children = [str(item) for item in destination.iterdir() if item.name != "models"]
+            if children:
+                _run_svn_update(settings, ["update", "--set-depth", "infinity", *children], timeout)
+            _run_svn_update(settings, ["update", "--depth", "empty", str(destination / "models")], timeout)
+            _run_svn_update(settings, ["update", "--set-depth", "infinity", str(destination / "models" / algo_name)], timeout)
+    except Exception:
+        # 半拉子的工作副本直接删掉,下次部署重新检出
+        shutil.rmtree(destination, ignore_errors=True)
+        raise
+    return _svn_revision(settings, destination)
+
+
+def _prune_other_algo_subtrees(settings: Settings, destination: Path, algo_name: str, timeout: float) -> None:
+    """算法服务名变更后,把工作副本里旧算法的 models 子树收空并删掉,避免旧模型进部署包。"""
+
+    models_dir = destination / "models"
+    if not models_dir.is_dir():
+        return
+    for child in models_dir.iterdir():
+        # SVN 1.7+ 只有工作副本根有 .svn:版本化与否要用 svn info 判断(FTP 拉的目录不版本化)
+        if child.name == algo_name or not child.is_dir() or not _svn_path_versioned(settings, child):
+            continue
+        _run_svn_update(settings, ["update", "--set-depth", "empty", str(child)], timeout)
+        shutil.rmtree(child, ignore_errors=True)
+
+
+def _svn_path_versioned(settings: Settings, path: Path) -> bool:
+    try:
+        completed = subprocess.run(
+            _svn_command(settings, "info", str(path)),
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60,
+        )
+    except Exception:  # noqa: BLE001 - info 失败按未版本化处理
+        return False
+    return completed.returncode == 0
+
+
+def _run_svn_update(settings: Settings, args: list[str], timeout: float, extra: list[str] | None = None) -> None:
+    command = _svn_command(settings, *args, *(extra or []))
+    try:
+        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+    except FileNotFoundError as exc:
+        raise ValidationError("algorithm_svn_missing", "平台侧未安装 svn 命令行工具,请安装后重试。") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ValidationError("algorithm_svn_timeout", f"SVN 操作超时({timeout:.0f}s)。") from exc
+    if completed.returncode != 0:
+        detail = [line.strip() for line in (completed.stderr or completed.stdout or "").splitlines() if line.strip()]
+        raise ValidationError("algorithm_svn_failed", f"SVN 操作失败:{detail[-1] if detail else '未知错误'}")
+
+
+def _svn_revision(settings: Settings, destination: Path) -> str:
+    """工作副本当前版本号(仅用于部署日志展示,失败不致命)。"""
+
+    try:
+        command = _svn_command(settings, "info", "--show-item", "revision", str(destination))
+        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+        revision = (completed.stdout or "").strip()
+        return revision if revision.isdigit() else "?"
+    except Exception:  # noqa: BLE001 - 日志信息,失败不致命
+        return "?"
+
+
+def _check_svn_available(settings: Settings) -> str | None:
+    """预检:SVN 仓库可达(svn info),返回错误信息或 None。"""
+
+    if not str(settings.algorithm_svn_url or "").strip():
+        return "未配置算法工程 SVN 地址(YWA_ALGO_SVN_URL)。"
+    try:
+        command = _svn_command(settings, "info", str(settings.algorithm_svn_url).rstrip("/"))
+        completed = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
+    except FileNotFoundError:
+        return "平台侧未安装 svn 命令行工具,请安装后重试。"
+    except subprocess.TimeoutExpired:
+        return "SVN 仓库连接超时(60s)。"
+    if completed.returncode != 0:
+        detail = [line.strip() for line in (completed.stderr or completed.stdout or "").splitlines() if line.strip()]
+        return f"SVN 仓库不可访问:{detail[-1] if detail else '未知错误'}"
+    return None
+
+
+_MODEL_SUFFIXES = (".om", ".onnx", ".rknn")
+
+
+def _ftp_model_entries(settings: Settings, algo_name: str) -> list[Any]:
+    """FTP ipp/suanfa_ipp/<算法服务名>/ 下的模型文件条目;目录不存在/没有模型文件抛 ValidationError。"""
+
+    ftp = FtpService(settings)
+    base = join_ftp_path(settings.algorithm_model_ftp_dir, algo_name)
+    try:
+        entries = ftp.list_dir(base).entries
+    except NotFoundError as exc:
+        raise ValidationError("algorithm_model_dir_missing", f"FTP 上没有该算法的模型目录:{base}。") from exc
+    targets = [item for item in entries if not item.is_dir and item.name.lower().endswith(_MODEL_SUFFIXES)]
+    if not targets:
+        raise ValidationError("algorithm_model_missing", f"FTP 目录 {base} 中没有 .om/.onnx/.rknn 模型文件。")
+    return targets
+
+
+def _check_ftp_model_dir(settings: Settings, algo_name: str) -> str | None:
+    """预检:FTP 模型目录存在且含模型文件,返回错误信息或 None。"""
+
+    try:
+        _ftp_model_entries(settings, algo_name)
+    except ValidationError as exc:
+        return exc.message
+    return None
+
+
+def _sync_ftp_models(settings: Settings, algo_name: str, target_dir: Path) -> list[str]:
+    """FTP 拉取该算法的最新模型文件,覆盖写入 models/<算法服务名>/;返回「文件名(大小)」列表用于部署日志。"""
+
+    targets = _ftp_model_entries(settings, algo_name)
+    ftp = FtpService(settings)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    synced: list[str] = []
+    with ftp._managed_client() as client:
+        for entry in targets:
+            data = ftp._download_limited(client, entry.path, settings.max_upload_bytes)
+            if data is None:
+                raise ValidationError("algorithm_model_download_failed", f"FTP 模型文件下载失败或超过单文件上限:{entry.name}。")
+            (target_dir / entry.name).write_bytes(data)
+            synced.append(f"{entry.name}({len(data) // 1024} KB)")
+    return synced
+
+
+def precheck(session: Session, settings: Settings, algo_name: str, node_id: str, base_image: str, port: int | None) -> dict[str, Any]:
+    """创建前的启动预检:算法服务名(SVN/FTP)/镜像白名单/节点能力/端口,返回预检结果。"""
 
     checks: dict[str, Any] = {"ok": True, "issues": []}
-    model = session.get(ModelVersion, model_id)
-    if model is None:
+    algo = (algo_name or "").strip()
+    if not algo:
         checks["ok"] = False
-        checks["issues"].append({"code": "model_not_found", "message": "模型不存在。"})
-        return checks
-    if model.format not in ("onnx", "om"):
-        checks["ok"] = False
-        checks["issues"].append({
-            "code": "model_format_unsupported",
-            "message": f"部署要求 ONNX 或 OM 格式,当前为 {model.format.upper()};请先在模型页导出 ONNX 或转换 OM。",
-        })
+        checks["issues"].append({"code": "algorithm_name_missing", "message": "必须填写算法服务名。"})
+    else:
+        svn_error = _check_svn_available(settings)
+        if svn_error:
+            checks["ok"] = False
+            checks["issues"].append({"code": "svn_unavailable", "message": svn_error})
+        ftp_error = _check_ftp_model_dir(settings, algo)
+        if ftp_error:
+            checks["ok"] = False
+            checks["issues"].append({"code": "ftp_model_dir_missing", "message": ftp_error})
     if settings.algorithm_deploy_base_images and base_image not in settings.algorithm_deploy_base_images:
         checks["ok"] = False
         checks["issues"].append({"code": "base_image_denied", "message": f"镜像 {base_image} 不在白名单内。"})
+    node: dict[str, Any] | None = None
     try:
         node = find_node(settings, node_id)
     except NotFoundError:
         checks["ok"] = False
         checks["issues"].append({"code": "node_not_found", "message": "目标节点不存在。"})
+        checks["algo"] = {"name": algo}
         return checks
     try:
         check_node_services(node)
     except (RemoteNodeUnavailable, ValidationError) as exc:
         checks["ok"] = False
         checks["issues"].append({"code": "node_unavailable", "message": str(exc)})
+        checks["algo"] = {"name": algo}
         return checks
     if checks["ok"]:
         try:
@@ -183,7 +345,7 @@ def precheck(session: Session, settings: Settings, model_id: str, node_id: str, 
         except (ValidationError, ConflictError) as exc:
             checks["ok"] = False
             checks["issues"].append({"code": getattr(exc, "error_code", "port_error"), "message": str(exc)})
-    checks["model"] = {"id": model.id, "name": model.name, "version": model.version, "format": model.format}
+    checks["algo"] = {"name": algo}
     return checks
 
 
@@ -213,12 +375,13 @@ def _package_workspace(workspace_root: Path, archive: Path) -> None:
     common_service_onnx 的「内容」平铺在包根:launcher.py 位于 /workspace/launcher.py,
     与 goldwind runtime 镜像 ENTRYPOINT(python3 /workspace/launcher.py)对齐;
     另放 logs/.keep 使解压出 logs/ 目录,agent 会附加挂载 /logs(与 /workspace/logs 同源)。
+    .svn 元数据(工作副本)不进包。
     """
 
     source_root = workspace_root / "common_service_onnx"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
         for path in sorted(source_root.rglob("*")):
-            if path.is_file():
+            if path.is_file() and ".svn" not in path.relative_to(source_root).parts:
                 bundle.write(path, path.relative_to(source_root))
         bundle.writestr("logs/.keep", "")
 
@@ -248,7 +411,7 @@ def deploy_logs(session: Session, service_id: str) -> str:
 
 
 # 这些字段变化必须重新部署(容器参数);调用/解析配置运行时直读 DB,改了即时生效无需重建
-_DEPLOY_INFRA_KEYS = ("base_image", "container_name", "container_port", "start_cmd", "model_target_dir", "health_timeout_s", "restart_policy", "gpu_device", "env")
+_DEPLOY_INFRA_KEYS = ("base_image", "container_name", "container_port", "start_cmd", "health_timeout_s", "restart_policy", "gpu_device", "env")
 
 
 def create_service(
@@ -257,30 +420,28 @@ def create_service(
     settings: Settings,
     *,
     name: str,
-    model_id: str,
+    algo_name: str,
     node_id: str,
     request_config: dict,
     parse_config: dict,
     deploy_config: dict,
     port: int | None,
 ) -> AlgorithmService:
-    """校验并落库 creating 记录,后台线程执行部署;返回创建后的服务。"""
+    """校验并落库 creating 记录,后台线程执行部署;返回创建后的服务。
 
+    部署管线在后台按算法服务名拉 SVN 工程化代码 + FTP 模型文件;名字写错等
+    问题都会落到服务状态 failed 与部署日志里(创建接口只做快速校验)。
+    """
+
+    cleaned_algo = _validate_algo_name(algo_name)
     with session_factory() as session:
         duplicate = session.scalar(select(AlgorithmService).where(AlgorithmService.name == name))
         if duplicate is not None:
             raise ConflictError("algorithm_service_name_exists", "同名算法服务已存在。")
-        model = session.get(ModelVersion, model_id)
-        if model is None:
-            raise NotFoundError("model_not_found", "Model was not found.")
-        if model.format not in ("onnx", "om"):
-            raise ValidationError("model_format_unsupported", "部署要求 ONNX 或 OM 格式;请先导出/转换。")
-        # 源码目录缺失时从仓库内置基线自动播种(未配置 YWA_ALGO_DEPLOY_SOURCE_DIR 则直接用内置基线)
-        ensure_service_source(settings.algorithm_deploy_source_dir)
         node = find_node(settings, node_id)
         check_node_services(node)
         resolved_port = _allocate_port(session, settings, node, port)
-        config = _deploy_config_defaults(deploy_config, model, resolved_port)
+        config = _deploy_config_defaults(deploy_config, resolved_port)
         if not config["base_image"]:
             raise ValidationError("algorithm_deploy_base_image_denied", "必须指定基础镜像。")
         if settings.algorithm_deploy_base_images and config["base_image"] not in settings.algorithm_deploy_base_images:
@@ -290,7 +451,8 @@ def create_service(
         service = AlgorithmService(
             id=new_id("asvc"),
             name=name,
-            model_id=model.id,
+            algo_name=cleaned_algo,
+            model_id=None,
             node_id=node_id,
             host=_node_host(node),
             port=resolved_port,
@@ -305,8 +467,7 @@ def create_service(
         service_id = service.id
 
     _append_deploy_log(session_factory, service_id, (
-        f"开始部署:模型={model.name} {model.version}({model.format.upper()})"
-        f" 节点={node.get('name')} 镜像={config['base_image']}"
+        f"开始部署:算法={cleaned_algo} 节点={node.get('name')} 镜像={config['base_image']}"
         f" 宿主端口={resolved_port} 容器名={config['container_name']}"
     ))
     threading.Thread(target=_deploy_job, args=(session_factory, storage, settings, service_id), daemon=True, name=f"algo-deploy-{service_id}").start()
@@ -322,14 +483,14 @@ def update_service(
     service_id: str,
     *,
     name: str | None = None,
-    model_id: str | None = None,
+    algo_name: str | None = None,
     node_id: str | None = None,
     request_config: dict | None = None,
     parse_config: dict | None = None,
     deploy_config: dict | None = None,
     port: int | None = None,
 ) -> AlgorithmService:
-    """编辑服务配置;容器参数(model/节点/镜像/端口等)变化时自动重新部署。
+    """编辑服务配置;容器参数(算法服务名/节点/镜像/端口等)变化时自动重新部署。
 
     仅调用与解析配置变化时只落库——这两类配置运行时直读 DB,无需重建容器。
     """
@@ -344,13 +505,9 @@ def update_service(
             if duplicate is not None:
                 raise ConflictError("algorithm_service_name_exists", "同名算法服务已存在。")
             service.name = name
-        if model_id is not None and model_id != service.model_id:
-            model = session.get(ModelVersion, model_id)
-            if model is None:
-                raise NotFoundError("model_not_found", "Model was not found.")
-            if model.format not in ("onnx", "om"):
-                raise ValidationError("model_format_unsupported", "部署要求 ONNX 或 OM 格式;请先导出/转换。")
-            service.model_id = model_id
+        if algo_name is not None and algo_name.strip() != (service.algo_name or "").strip():
+            service.algo_name = _validate_algo_name(algo_name)
+            redeploy = True
         if node_id is not None and node_id != service.node_id:
             node = find_node(settings, node_id)
             check_node_services(node)
@@ -378,12 +535,10 @@ def update_service(
             infra_changed = infra_changed or any(
                 key in patch and (old.get(key) or None) != (patch.get(key) or None) for key in _DEPLOY_INFRA_KEYS
             )
-            if infra_changed:
-                ensure_service_source(settings.algorithm_deploy_source_dir)
-                if not str(new.get("base_image") or "").strip():
-                    raise ValidationError("algorithm_deploy_base_image_denied", "必须指定基础镜像。")
-                if settings.algorithm_deploy_base_images and new["base_image"] not in settings.algorithm_deploy_base_images:
-                    raise ValidationError("algorithm_deploy_base_image_denied", f"镜像 {new['base_image']} 不在白名单内。")
+            if infra_changed and not str(new.get("base_image") or "").strip():
+                raise ValidationError("algorithm_deploy_base_image_denied", "必须指定基础镜像。")
+            if infra_changed and settings.algorithm_deploy_base_images and new["base_image"] not in settings.algorithm_deploy_base_images:
+                raise ValidationError("algorithm_deploy_base_image_denied", f"镜像 {new['base_image']} 不在白名单内。")
             service.deploy_config = new
             redeploy = redeploy or infra_changed
         elif port is not None and int(port) != int(service.port or 0):
@@ -431,29 +586,37 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
     try:
         with session_factory() as session:
             service = get_service(session, service_id)
-            model = session.get(ModelVersion, service.model_id)
+            algo_name = (service.algo_name or "").strip()
+            if not algo_name:
+                raise ValidationError("algorithm_name_missing", "该服务未配置算法服务名(旧版按模型部署的服务),请在编辑里填写后重新部署。")
             node = find_node(settings, service.node_id)
             host_port = int(service.port or 0)
-            classes = _model_classes(session, model)
-            tag = sanitize_tag(f"{model.name}-{service.id[-8:]}")
             config = service.deploy_config
-            last_stage = "组包"
-            build_workspace(
-                _service_workspace(storage, service_id),
-                settings.algorithm_deploy_source_dir,
-                tag,
-                Path(model.model_path),
-                model.format,
-                classes,
-                conf_threshold=0.25,
-                iou_threshold=0.5,
-                sessions=1,
-                img_size=640,
-                model_rel_dir=str(config.get("model_target_dir") or ""),
-            )
-        _append_deploy_log(session_factory, service_id, f"部署包组包完成 tag={tag} 模型目录={config.get('model_target_dir') or f'models/{tag}'}")
+        _append_deploy_log(session_factory, service_id, (
+            f"开始部署:算法={algo_name} 节点={node.get('name')} 镜像={config['base_image']}"
+            f" 宿主端口={host_port} 容器名={config['container_name']}"
+        ))
         update(status="starting")
 
+        # 1. SVN 拉最新工程化代码(工作副本:首次稀疏检出,之后增量更新)
+        last_stage = "SVN 拉取工程化代码"
+        source_root = workspace_root / "common_service_onnx"
+        _append_deploy_log(session_factory, service_id, f"正在从 SVN 同步最新工程化代码:{settings.algorithm_svn_url}")
+        revision = _svn_refresh(settings, source_root, algo_name)
+        file_count = sum(1 for path in source_root.rglob("*") if path.is_file() and ".svn" not in path.relative_to(source_root).parts)
+        _append_deploy_log(session_factory, service_id, f"SVN 同步完成:revision {revision},{file_count} 个文件(工程 models/ 仅含 {algo_name} 子树)")
+
+        # 2. FTP 模型文件覆盖到 models/<算法服务名>/
+        last_stage = "FTP 同步模型文件"
+        model_dir = source_root / "models" / algo_name
+        if not (model_dir / "pipeline.json").is_file():
+            raise ValidationError("algorithm_project_missing", f"SVN 工程里没有该算法的配置目录(models/{algo_name}/pipeline.json),请核对算法服务名。")
+        synced = _sync_ftp_models(settings, algo_name, model_dir)
+        _append_deploy_log(session_factory, service_id, f"FTP 模型同步完成({len(synced)} 个,覆盖旧文件):{', '.join(synced)} → models/{algo_name}/")
+
+        update(status="starting")
+        last_stage = "打包上传"
+        _append_deploy_log(session_factory, service_id, "部署包组包完成")
         # 部署包:common_service_onnx 内容平铺在包根(agent 解压根即容器 /workspace)
         archive = workspace_root / "package.zip"
         _package_workspace(workspace_root, archive)
@@ -533,8 +696,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
         _append_deploy_log(session_factory, service_id, f"部署失败({last_stage or '准备'}阶段):{exc}")
         _append_deploy_log(session_factory, service_id, traceback.format_exc().strip()[-1500:])
     finally:
-        # 部署产物已上传 agent,本地暂存清掉
-        remove_workspace(workspace_root / "common_service_onnx")
+        # 工作副本保留(下次部署增量更新),部署包清掉
         (workspace_root / "package.zip").unlink(missing_ok=True)
 
 

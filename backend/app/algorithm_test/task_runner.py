@@ -178,6 +178,7 @@ def create_task(
             "host": service.host,
             "port": service.port,
             "model_id": service.model_id,
+            "algo_name": service.algo_name,
             "model_name": model.name if model else "",
             "model_version": model.version if model else "",
         },

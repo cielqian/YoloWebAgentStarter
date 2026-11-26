@@ -549,7 +549,10 @@ export interface ServiceDeployConfig {
 export interface AlgorithmService {
   id: string;
   name: string;
-  model_id: string;
+  /** 算法服务名:SVN models/ 与 FTP ipp/suanfa_ipp/ 下的算法目录名 */
+  algo_name: string | null;
+  /** 旧版按平台模型部署的遗留字段 */
+  model_id: string | null;
   node_id: string;
   host: string | null;
   port: number | null;
@@ -567,7 +570,7 @@ export interface ServicePrecheckResult {
   ok: boolean;
   issues: Array<{ code: string; message: string }>;
   port?: number;
-  model?: { id: string; name: string; version: string; format: string };
+  algo?: { name: string };
 }
 
 export interface DeployNode {

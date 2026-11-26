@@ -695,7 +695,9 @@ class AlgorithmService(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     name: Mapped[str] = mapped_column(String(255), unique=True, nullable=False)
-    model_id: Mapped[str] = mapped_column(String(128), ForeignKey("model_versions.id", ondelete="RESTRICT"), index=True, nullable=False)
+    # 部署来源:新版 = algo_name(SVN models/ 与 FTP ipp/suanfa_ipp/ 下的算法目录名);model_id 仅旧数据保留
+    model_id: Mapped[str | None] = mapped_column(String(128), ForeignKey("model_versions.id", ondelete="RESTRICT"), index=True, nullable=True)
+    algo_name: Mapped[str | None] = mapped_column(String(255), index=True, nullable=True)
     node_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
     host: Mapped[str | None] = mapped_column(String(255), nullable=True)
     port: Mapped[int | None] = mapped_column(Integer, nullable=True)

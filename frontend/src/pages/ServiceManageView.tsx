@@ -11,7 +11,6 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
-  Segmented,
   Select as AntdSelect,
   Space,
   Spin,
@@ -20,10 +19,9 @@ import {
   Tabs,
   Tag as AntdTag,
   Typography,
-  Upload,
   type TableProps,
 } from "antd";
-import { ReloadOutlined, UploadOutlined } from "@ant-design/icons";
+import { ReloadOutlined } from "@ant-design/icons";
 import { api } from "../api/client";
 import { Toast } from "../components/Toast";
 import type { AlgorithmService, DeployNode, ModelVersion, ServicePrecheckResult, ServiceValidateResult, TestDataset, TestImage } from "../types";
@@ -43,9 +41,9 @@ const PLACEHOLDER_HELP: Array<[string, string]> = [
 /** 接口地址模板默认值;节点 IP 或宿主端口未知时保留占位符,由后端调用时解析。 */
 const URL_TEMPLATE_DEFAULT = "http://{{host}}:{{port}}/picAnalyse";
 
-/** 部署必填项:本地上传模式下 model_id 未挂载,统一从 store 取值并校验。 */
+/** 部署必填项(都常挂载,直接从表单取值校验)。 */
 const REQUIRED_KEYS: Array<[keyof WizardValues & string, string]> = [
-  ["model_id", "模型"],
+  ["algo_name", "算法服务名"],
   ["node_id", "节点"],
   ["base_image", "基础镜像"],
 ];
@@ -61,7 +59,7 @@ const STATUS_TAGS: Record<string, { color: string; label: string }> = {
 
 interface WizardValues {
   name: string;
-  model_id: string;
+  algo_name: string;
   url_template: string;
   body_template: string;
   root_path: string;
@@ -192,7 +190,7 @@ export function ServiceManageView() {
           <Typography.Text strong>{item.name}</Typography.Text>
           <div>
             <Typography.Text type="secondary" style={{ fontSize: 12 }}>
-              {models.find((model) => model.id === item.model_id)?.name ?? item.model_id}
+              {item.algo_name ?? item.model_id}
             </Typography.Text>
           </div>
         </div>
@@ -279,7 +277,6 @@ export function ServiceManageView() {
       <CreateServiceWizard
         open={wizardOpen}
         editing={editing}
-        models={models}
         nodes={nodes}
         busy={busy}
         onClose={() => { setWizardOpen(false); setEditing(null); }}
@@ -310,7 +307,7 @@ export function ServiceManageView() {
             activeKey={detailTab}
             onChange={(key) => { setDetailTab(key); if (key !== "config") void fetchDetailLogs(detailTarget, key); }}
             items={[
-              { key: "config", label: "配置", children: <ServiceConfigPanel service={detailTarget} models={models} nodes={nodes} /> },
+              { key: "config", label: "配置", children: <ServiceConfigPanel service={detailTarget} nodes={nodes} /> },
               {
                 key: "deploy",
                 label: "部署日志",
@@ -354,7 +351,7 @@ export function ServiceManageView() {
 }
 
 /** 服务详情「配置」页签:部署配置 + 调用与解析的只读展示。 */
-function ServiceConfigPanel({ service, models, nodes }: { service: AlgorithmService; models: ModelVersion[]; nodes: DeployNode[] }) {
+function ServiceConfigPanel({ service, nodes }: { service: AlgorithmService; nodes: DeployNode[] }) {
   const dc = service.deploy_config || {};
   const rc = service.request_config || {};
   const pc = service.parse_config || {};
@@ -370,14 +367,13 @@ function ServiceConfigPanel({ service, models, nodes }: { service: AlgorithmServ
         labelStyle={{ width: 110 }}
         items={[
           { key: "status", label: "状态", children: <AntdTag color={tag.color}>{tag.label}</AntdTag> },
-          { key: "model", label: "模型", children: models.find((model) => model.id === service.model_id)?.name ?? service.model_id },
+          { key: "algo", label: "算法服务名", children: service.algo_name ?? service.model_id },
           { key: "node", label: "Agent 节点", children: nodes.find((node) => node.id === service.node_id)?.name ?? service.node_id },
           { key: "endpoint", label: "接口地址", children: service.host ? `http://${service.host}:${service.port}` : (rc.url_template ?? "-") },
           { key: "base_image", label: "基础镜像", children: dc.base_image || "-" },
           { key: "container_name", label: "容器名", children: dc.container_name || "-" },
           { key: "ports", label: "端口(宿主:容器)", children: `${service.port ?? "-"} : ${dc.container_port ?? "-"}` },
           { key: "start_cmd", label: "启动命令", children: dc.start_cmd || "(镜像默认 ENTRYPOINT)" },
-          { key: "model_dir", label: "模型目录", children: dc.model_target_dir || "models/<tag>(工程默认)" },
           { key: "restart", label: "重启策略", children: dc.restart_policy || "no" },
           { key: "gpu", label: "GPU 设备", children: dc.gpu_device || "不限制" },
           { key: "health", label: "健康超时", children: `${dc.health_timeout_s ?? 120}s` },
@@ -406,10 +402,9 @@ function ServiceConfigPanel({ service, models, nodes }: { service: AlgorithmServ
   );
 }
 
-function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCreated, onSaved, onNotify, onError }: {
+function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, onSaved, onNotify, onError }: {
   open: boolean;
   editing: AlgorithmService | null;
-  models: ModelVersion[];
   nodes: DeployNode[];
   busy: boolean;
   onClose: () => void;
@@ -428,9 +423,6 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
   const [imagesLoading, setImagesLoading] = useState(false);
   const [treeData, setTreeData] = useState<unknown>(null);
   const [pickedPath, setPickedPath] = useState("");
-  const [modelSource, setModelSource] = useState<"platform" | "upload">("platform");
-  const [uploading, setUploading] = useState(false);
-  const [uploadedModel, setUploadedModel] = useState<{ id: string; name: string; version: string; format: string } | null>(null);
   // 上次自动生成的接口地址默认值;用于判断用户是否自定义过 url_template
   const lastUrlDefault = useRef(URL_TEMPLATE_DEFAULT);
 
@@ -441,20 +433,18 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
       setParsedPreview("");
       setTreeData(null);
       setPickedPath("");
-      setModelSource("platform");
-      setUploadedModel(null);
       lastUrlDefault.current = URL_TEMPLATE_DEFAULT;
       form.resetFields();
       return;
     }
-    // 编辑模式:用服务现有配置回填表单(编辑只能换平台已有模型,不提供本地上传)
+    // 编辑模式:用服务现有配置回填表单
     if (editing) {
       const rc = editing.request_config || ({} as AlgorithmService["request_config"]);
       const pc = editing.parse_config || ({} as AlgorithmService["parse_config"]);
       const dc = editing.deploy_config || ({} as AlgorithmService["deploy_config"]);
       form.setFieldsValue({
         name: editing.name,
-        model_id: editing.model_id,
+        algo_name: editing.algo_name ?? "",
         node_id: editing.node_id,
         base_image: dc.base_image ?? "",
         host_port: editing.port ?? dc.host_port ?? null,
@@ -476,7 +466,6 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
         type_class_map: Object.entries(pc.type_class_map ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
         env_template: Object.entries(dc.env ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
       });
-      setModelSource("platform");
       lastUrlDefault.current = String(rc.url_template || URL_TEMPLATE_DEFAULT);
       if (editing.node_id) {
         setNodeImages([]);
@@ -492,8 +481,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
   const runPrecheck = async () => {
     setPrecheckBusy(true);
     try {
-      await form.validateFields(["model_id", "node_id", "base_image"]);
-      // 本地上传模式下 model_id 的 Form.Item 未挂载,validateFields 不校验也不回带,必须从 store 取
+      await form.validateFields(["algo_name", "node_id", "base_image"]);
       const store = form.getFieldsValue(true) as Partial<WizardValues>;
       const missing = REQUIRED_KEYS.filter(([key]) => !String(store[key] ?? "").trim());
       if (missing.length) {
@@ -501,7 +489,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
         return;
       }
       const result = await api.precheckAlgorithmService({
-        model_id: String(store.model_id),
+        algo_name: String(store.algo_name),
         node_id: String(store.node_id),
         base_image: String(store.base_image),
         port: store.host_port ?? null,
@@ -567,7 +555,6 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
   };
 
   const submit = async () => {
-    // validateFields 只返回挂载字段(本地上传模式的 model_id 不在其中),以 store 全量值打底
     const values = { ...form.getFieldsValue(true), ...(await form.validateFields()) } as WizardValues;
     let bodyTemplate: Record<string, unknown> | null = null;
     if (values.body_template?.trim()) {
@@ -615,7 +602,6 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
         container_port: values.container_port ?? null,
         host_port: values.host_port ?? null,
         start_cmd: (values.start_cmd || "").trim(),
-        model_target_dir: (values.model_target_dir || "").trim(),
         health_timeout_s: values.health_timeout_s ?? 120,
         restart_policy: values.restart_policy ?? "no",
         gpu_device: values.gpu_device?.trim() || null,
@@ -628,7 +614,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
       if (editing) {
         await api.updateAlgorithmService(editing.id, {
           name: values.name,
-          model_id: values.model_id,
+          algo_name: values.algo_name,
           node_id: values.node_id,
           request_config: { method: "POST", url_template: values.url_template, headers: { "Content-Type": "application/json" }, body_template: bodyTemplate },
           parse_config: {
@@ -646,7 +632,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
       }
       await api.createAlgorithmService({
         name: values.name,
-        model_id: values.model_id,
+        algo_name: values.algo_name,
         node_id: values.node_id,
         request_config: { method: "POST", url_template: values.url_template, headers: { "Content-Type": "application/json" }, body_template: bodyTemplate },
         parse_config: {
@@ -689,17 +675,16 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
     setStep(1);
   };
 
-  /** 开始部署:实时重跑预检(节点可达/端口/镜像白名单),通过才提交;不再依赖第一步是否手动预检过。 */
+  /** 开始部署:实时重跑预检(SVN/FTP/节点可达/端口/镜像白名单),通过才提交;不再依赖第一步是否手动预检过。 */
   const precheckThenSubmit = async () => {
     setPrecheckBusy(true);
     try {
       try {
-        await form.validateFields(["model_id", "node_id", "base_image"]);
+        await form.validateFields(["algo_name", "node_id", "base_image"]);
       } catch {
         setStep(0); // 已挂载的必填项缺失:回第一步,antd 在对应字段上标红
         return;
       }
-      // 本地上传模式下 model_id 的 Form.Item 未挂载,validateFields 不校验也不回带,必须从 store 取
       const store = form.getFieldsValue(true) as Partial<WizardValues>;
       const missing = REQUIRED_KEYS.filter(([key]) => !String(store[key] ?? "").trim());
       if (missing.length) {
@@ -708,7 +693,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
         return;
       }
       const result = await api.precheckAlgorithmService({
-        model_id: String(store.model_id),
+        algo_name: String(store.algo_name),
         node_id: String(store.node_id),
         base_image: String(store.base_image),
         port: store.host_port ?? null,
@@ -766,57 +751,24 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
           container_port: 20012,
           response_mode: "sync",
           callback_timeout_s: 120,
-          model_target_dir: "",
           env_template: "SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nPYTHONUNBUFFERED=1",
         }}>
         {/* 两步都保持挂载、仅切换显示:antd v6 的 validateFields/getFieldsValue 只覆盖
-            挂载字段,卸载另一步会让 submit 拿不到 name/model_id 等第一步的值 */}
+            挂载字段,卸载另一步会让 submit 拿不到 name/algo_name 等第一步的值 */}
         <div style={{ display: step === 0 ? undefined : "none" }}>
           <>
             <Form.Item name="name" label="服务名称" rules={[{ required: true, message: "请输入名称" }]}>
               <AntdInput placeholder="例如:crack-detect-v3" autoFocus />
             </Form.Item>
-            {!editing && (
-              <Form.Item label="模型文件来源">
-                <Segmented
-                  value={modelSource}
-                  onChange={(value) => setModelSource(value as "platform" | "upload")}
-                  options={[
-                    { value: "platform", label: "平台选择" },
-                    { value: "upload", label: "本地上传" },
-                  ]}
-                />
-              </Form.Item>
-            )}
-            {modelSource === "platform" ? (
-            <Form.Item name="model_id" label="算法模型(仅 ONNX / OM 可部署)" rules={[{ required: true, message: "请选择模型" }]}>
-              <AntdSelect
-                placeholder={models.length ? "选择模型" : "没有可部署的模型(PT 请先导出 ONNX)"}
-                disabled={!models.length}
-                options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
-              />
+            <Form.Item
+              name="algo_name"
+              label="算法服务名"
+              rules={[{ required: true, message: "请输入算法服务名" }]}
+              tooltip="须与 SVN 工程化代码 models/ 下的算法目录名、以及 FTP ipp/suanfa_ipp/ 下的模型子目录名一致"
+              extra="部署时从 SVN 拉取最新工程化代码,并从 FTP ipp/suanfa_ipp/<算法服务名>/ 同步最新 .om / .onnx / .rknn 模型文件覆盖到 models 目录"
+            >
+              <AntdInput placeholder="例如:blade_crack" />
             </Form.Item>
-            ) : (
-              <ModelUploadPanel
-                uploading={uploading}
-                uploadedModel={uploadedModel}
-                onUpload={async (file, name, version, taskType) => {
-                  setUploading(true);
-                  try {
-                    const created = await api.uploadModelForService(file, name, version, taskType);
-                    setUploadedModel(created);
-                    form.setFieldValue("model_id", created.id);
-                    onNotify(`模型「${created.name} ${created.version}」已上传注册(${created.format.toUpperCase()}),已选为本服务的模型。`);
-                    return created;
-                  } catch (reason) {
-                    onError(reason instanceof Error ? reason.message : "模型上传失败");
-                    return null;
-                  } finally {
-                    setUploading(false);
-                  }
-                }}
-              />
-            )}
             <Form.Item name="node_id" label="服务器节点(Agent)" rules={[{ required: true, message: "请选择节点" }]}>
               <AntdSelect
                 placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.1)"}
@@ -869,13 +821,6 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
               tooltip="留空 = 使用镜像自带 ENTRYPOINT(如 goldwind runtime 镜像);填写则以 sh -c 执行,如 arm 版镜像需显式 bash /entrypoint/entrypoint.sh"
             >
               <AntdInput placeholder="留空用镜像 ENTRYPOINT;或如 bash /entrypoint/entrypoint.sh" />
-            </Form.Item>
-            <Form.Item
-              name="model_target_dir"
-              label="模型在容器内的目录(可空)"
-              tooltip="相对 /workspace(common_service_onnx)的目录;留空 = 工程默认规则 models/<自动tag>,om/onnx 文件会被放到该目录并命名 model.om/model.onnx"
-            >
-              <AntdInput placeholder="留空 = 默认 models/<tag>;可填如 models/crack_v3" />
             </Form.Item>
             <Form.Item name="env_template" label="环境变量(每行 KEY=VALUE,如 SERVER_PORT/TZ/FTP_*)">
               <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
@@ -1225,76 +1170,4 @@ function AlgorithmUpdateModal({ open, models, busy, onClose, onResult, onError, 
   );
 }
 
-/** 本地上传模型:onnx/om + 名称/版本 + 关联数据集(定类别),上传后自动选中。 */
-function ModelUploadPanel({ uploading, uploadedModel, onUpload }: {
-  uploading: boolean;
-  uploadedModel: { id: string; name: string; version: string; format: string } | null;
-  onUpload: (file: File, name: string, version: string, taskType?: string) => Promise<{ id: string } | null>;
-}) {
-  const [file, setFile] = useState<File | null>(null);
-  const [name, setName] = useState("");
-  const [version, setVersion] = useState("v1");
-  const [taskType, setTaskType] = useState("detect");
-  const [error, setError] = useState("");
-
-  const submit = async () => {
-    if (!file) {
-      setError("请选择 .onnx 或 .om 模型文件。");
-      return;
-    }
-    if (!file.name.toLowerCase().endsWith(".onnx") && !file.name.toLowerCase().endsWith(".om")) {
-      setError("仅支持 .onnx 或 .om 文件。");
-      return;
-    }
-    setError("");
-    const result = await onUpload(file, name.trim() || file.name.replace(/\.(onnx|om)$/i, ""), version.trim() || "v1", taskType);
-    if (result) {
-      setFile(null);
-      setName("");
-    }
-  };
-
-  if (uploadedModel) {
-    return (
-      <Alert
-        type="success"
-        showIcon
-        title={`已上传并注册:${uploadedModel.name} ${uploadedModel.version}(${uploadedModel.format.toUpperCase()})`}
-        description="本服务将使用该模型部署;测试比对的类别以测试数据集的标注为准。可继续上传替换。"
-      />
-    );
-  }
-
-  return (
-    <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, padding: 12, marginBottom: 8 }}>
-      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 8 }} />}
-      <Upload.Dragger
-        multiple={false}
-        maxCount={1}
-        accept=".onnx,.om"
-        beforeUpload={() => false}
-        fileList={file ? [{ uid: "-1", name: file.name, status: "done" }] : []}
-        onRemove={() => setFile(null)}
-        onChange={({ fileList }) => {
-          const picked = fileList[0]?.originFileObj ?? null;
-          if (picked) setFile(picked as File);
-        }}
-      >
-        <p className="ant-upload-drag-icon"><UploadOutlined /></p>
-        <p className="ant-upload-text">拖拽 .onnx / .om 模型文件到此处,或点击选择</p>
-        <p className="ant-upload-hint">纯文件托管:类别无需在此维护,端到端比对以测试数据集标注为准</p>
-      </Upload.Dragger>
-      <Flex gap={8} style={{ marginTop: 12 }} align="center">
-        <AntdInput style={{ width: 240 }} placeholder="模型名称(默认文件名)" value={name} onChange={(event) => setName(event.target.value)} />
-        <AntdInput style={{ width: 110 }} placeholder="版本" value={version} onChange={(event) => setVersion(event.target.value)} />
-        <AntdSelect style={{ width: 150 }} value={taskType} onChange={setTaskType} options={[
-          { value: "detect", label: "目标检测" },
-          { value: "classify", label: "图像分类" },
-          { value: "segment", label: "语义分割" },
-          { value: "obb", label: "旋转框" },
-        ]} />
-        <AntdButton type="primary" loading={uploading} disabled={!file} onClick={() => void submit()}>上传注册</AntdButton>
-      </Flex>
-    </div>
-  );
-}
+/** 本地上传模型面板已移除:部署改为按「算法服务名」拉 SVN 工程代码 + FTP 模型。 */

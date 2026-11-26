@@ -48,11 +48,16 @@ class Settings:
     agent_temperature: float = 0.2
     agent_auth_scheme: str = "bearer"
     agent_auth_header_name: str | None = None
-    # 算法服务部署:common_service_onnx 源码目录 / 平台分配端口范围 / 基础镜像白名单(空=不限制)
+    # 算法服务部署:common_service_onnx 源码目录(附录N 更新通道用) / 平台分配端口范围 / 基础镜像白名单(空=不限制)
     algorithm_deploy_source_dir: Path | None = None
     algorithm_deploy_port_min: int = 31000
     algorithm_deploy_port_max: int = 31999
     algorithm_deploy_base_images: tuple[str, ...] = ()
+    # 算法服务部署:每次部署从 SVN 拉最新工程化代码 + 从 FTP 拉该算法的最新模型文件
+    algorithm_svn_url: str | None = None
+    algorithm_svn_username: str | None = None
+    algorithm_svn_password: str | None = None
+    algorithm_model_ftp_dir: str = "/ipp/suanfa_ipp"
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -113,6 +118,10 @@ class Settings:
                 for item in os.getenv("YWA_ALGO_DEPLOY_BASE_IMAGES", "").split(",")
                 if item.strip()
             ),
+            algorithm_svn_url=(os.getenv("YWA_ALGO_SVN_URL") or "").strip() or "https://sessvn.goldwind.com/svn/IPS/Development/Src/trunk/ipp_analyse/serving/common_service_onnx",
+            algorithm_svn_username=(os.getenv("YWA_ALGO_SVN_USERNAME") or "").strip() or "qianhong@goldwind.com",
+            algorithm_svn_password=(os.getenv("YWA_ALGO_SVN_PASSWORD") or "").strip() or "Shishuang92@1357",
+            algorithm_model_ftp_dir=(os.getenv("YWA_ALGO_MODEL_FTP_DIR") or "").strip() or "/ipp/suanfa_ipp",
         )
 
     def ensure_directories(self) -> None:

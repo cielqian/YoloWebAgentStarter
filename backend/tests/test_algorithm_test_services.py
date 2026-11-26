@@ -60,19 +60,37 @@ def seeded(client: TestClient, tmp_path: Path):
         session.add(TestAnnotation(id="tann1", test_image_id="timg1", test_dataset_id="tds1", test_class_id="tcls-crack", type="bbox", x=10, y=10, width=40, height=40, source="manual", sort_order=0))
         session.commit()
 
-    source_root = tmp_path / "serving"
-    (source_root / "common_service_onnx").mkdir(parents=True)
-    (source_root / "common_service_onnx" / "inferencer_mapping.json").write_text("{}", encoding="utf-8")
-    (source_root / "common_service_onnx" / "app.py").write_text("print('svc')\n", encoding="utf-8")
     return {"model_id": "mdl1"}
+
+
+def _stub_svn_project(destination, algo_name: str = "blade_crack", with_pipeline: bool = True) -> None:  # noqa: ANN001
+    """模拟 SVN 工作副本:launcher/main/mapping + models/<算法>/pipeline.json。"""
+
+    destination.mkdir(parents=True, exist_ok=True)
+    (destination / "launcher.py").write_text("print('launcher')\n", encoding="utf-8")
+    (destination / "main.py").write_text("print('main')\n", encoding="utf-8")
+    (destination / "inferencer_mapping.json").write_text("{}", encoding="utf-8")
+    model_dir = destination / "models" / algo_name
+    model_dir.mkdir(parents=True, exist_ok=True)
+    if with_pipeline:
+        (model_dir / "pipeline.json").write_text("{}", encoding="utf-8")
 
 
 @pytest.fixture
 def fake_agent(monkeypatch):
-    """mock 远端 agent 协议:记录调用并让部署停在 ready,由测试驱动状态。"""
+    """mock 远端 agent 协议 + SVN/FTP 管线:记录调用并让部署停在 ready,由测试驱动状态。"""
 
     calls: dict[str, object] = {}
     agent_state = {"status": "ready"}
+
+    monkeypatch.setattr(deploy_service, "_check_svn_available", lambda settings: None)
+    monkeypatch.setattr(deploy_service, "_check_ftp_model_dir", lambda settings, algo_name: None)
+    monkeypatch.setattr(deploy_service, "_svn_refresh", lambda settings, destination, algo_name, timeout=1800.0: _stub_svn_project(destination, algo_name) or "15440")
+    def _fake_sync(settings, algo_name, target_dir):  # noqa: ANN001, ANN202
+        target_dir.mkdir(parents=True, exist_ok=True)
+        (target_dir / "crack.onnx").write_bytes(b"onnx-ftp-model")
+        return ["crack.onnx(1 KB)"]
+    monkeypatch.setattr(deploy_service, "_sync_ftp_models", _fake_sync)
 
     monkeypatch.setattr(deploy_service, "check_node_services", lambda node: {"services_supported": True})
     monkeypatch.setattr(remote_client, "create_service", lambda node, spec: calls.setdefault("create", spec) or {"service_id": spec["service_id"], "status": "pending"})
@@ -86,12 +104,9 @@ def fake_agent(monkeypatch):
 
 
 def _configure_settings(client: TestClient, tmp_path: Path, monkeypatch) -> None:
-    """client fixture 的 settings 是 frozen dataclass:替换 app.state 上的副本。"""
+    """client fixture 的 settings 是 frozen dataclass:替换 app.state 上的副本(打桩后的管线不读源码目录)。"""
 
-    settings = replace(client.app.state.settings, algorithm_deploy_source_dir=None)
-    # source_dir 在 seeded fixture 的 tmp_path 里,这里重建一份指向
-    source_root = tmp_path / "serving"
-    client.app.state.settings = replace(settings, algorithm_deploy_source_dir=source_root)
+    client.app.state.settings = replace(client.app.state.settings, algorithm_deploy_source_dir=None)
 
 
 def _add_node(client: TestClient, monkeypatch) -> str:
@@ -133,7 +148,7 @@ def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, 
     node_id = _add_node(client, monkeypatch)
     response = client.post("/api/algorithm-test/services", json={
         "name": "crack-detect-v3",
-        "model_id": "mdl1",
+        "algo_name": "blade_crack",
         "node_id": node_id,
         "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
         "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
@@ -159,10 +174,9 @@ def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, 
     assert client.delete(f"/api/algorithm-test/services/{service_id}").status_code == 204
 
 
-def test_create_service_without_source_dir_uses_bundled_baseline(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
-    """未配置 YWA_ALGO_DEPLOY_SOURCE_DIR 时用仓库内置基线组包,部署照常完成。"""
+def test_create_service_package_layout(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """部署包结构 = 容器 /workspace:common_service_onnx 内容平铺 + SVN 代码 + FTP 覆盖的模型。"""
 
-    client.app.state.settings = replace(client.app.state.settings, algorithm_deploy_source_dir=None)
     uploaded: dict[str, bytes] = {}
 
     def fake_upload(node, service_id, archive) -> dict:  # noqa: ANN001, ANN202
@@ -174,8 +188,8 @@ def test_create_service_without_source_dir_uses_bundled_baseline(client: TestCli
     monkeypatch.setattr(remote_client, "upload_workspace", fake_upload)
     node_id = _add_node(client, monkeypatch)
     response = client.post("/api/algorithm-test/services", json={
-        "name": "bundled-baseline-svc",
-        "model_id": "mdl1",
+        "name": "package-layout-svc",
+        "algo_name": "blade_crack",
         "node_id": node_id,
         "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
         "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
@@ -187,12 +201,14 @@ def test_create_service_without_source_dir_uses_bundled_baseline(client: TestCli
     import io
     import zipfile as zf
     names = zf.ZipFile(io.BytesIO(uploaded["bytes"])).namelist()
-    # 包根 = 容器 /workspace:launcher.py 平铺在根(镜像 ENTRYPOINT 找它),模型在 models/<tag>/ 下
+    # 包根 = 容器 /workspace:launcher.py 平铺在根(镜像 ENTRYPOINT 找它),模型在 models/<算法名>/ 下
     assert "launcher.py" in names
     assert "main.py" in names
     assert "logs/.keep" in names
-    assert any(name.startswith("models/") and name.endswith(".onnx") for name in names)
+    assert "models/blade_crack/pipeline.json" in names
+    assert "models/blade_crack/crack.onnx" in names
     assert not any(name.startswith("common_service_onnx/") for name in names)
+    assert not any(".svn" in name for name in names)
 
 
 def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
@@ -200,7 +216,7 @@ def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake
     node_id = _add_node(client, monkeypatch)
     monkeypatch.setattr(remote_client, "create_service", lambda node, spec: (_ for _ in ()).throw(deploy_service.ValidationError("algorithm_deploy_node_error", "agent 拒绝")))
     response = client.post("/api/algorithm-test/services", json={
-        "name": "bad-service", "model_id": "mdl1", "node_id": node_id,
+        "name": "bad-service", "algo_name": "blade_crack", "node_id": node_id,
         "request_config": {"url_template": "http://{{host}}/x"},
         "deploy_config": {"base_image": "img", "start_cmd": "x"},
     })
@@ -221,7 +237,7 @@ def _create_running_service(client: TestClient, fake_agent: dict, node_id: str, 
 
     response = client.post("/api/algorithm-test/services", json={
         "name": name,
-        "model_id": "mdl1",
+        "algo_name": "blade_crack",
         "node_id": node_id,
         "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
         "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
@@ -326,7 +342,7 @@ def test_deploy_port_conflict_auto_bumps_to_next_free_port(client: TestClient, s
     monkeypatch.setattr(remote_client, "create_service", flaky_create)
     response = client.post("/api/algorithm-test/services", json={
         "name": "port-bump-svc",
-        "model_id": "mdl1",
+        "algo_name": "blade_crack",
         "node_id": node_id,
         "request_config": {"url_template": "http://{{host}}:{{port}}/picAnalyse"},
         "deploy_config": {"base_image": "img", "start_cmd": "x"},
@@ -362,18 +378,51 @@ def test_update_service_rejected_while_deploying(client: TestClient, seeded, fak
         session.commit()
 
 
-def test_precheck_rejects_pt_model(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
-    session_factory = client.app.state.database.session_factory
-    with session_factory() as session:
-        model = session.get(ModelVersion, "mdl1")
-        model.format = "pt"
-        session.commit()
+def test_precheck_with_algo_name(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """预检按算法服务名:SVN/FTP 打桩通过时 ok=True 并回带算法名与端口。"""
+
     _add_node(client, monkeypatch)
-    response = client.post("/api/algorithm-test/services/precheck", json={"model_id": "mdl1", "node_id": "node-1", "base_image": "img"})
+    response = client.post("/api/algorithm-test/services/precheck", json={"algo_name": "blade_crack", "node_id": "node-1", "base_image": "img"})
+    assert response.status_code == 200
+    body = response.json()
+    assert body["ok"] is True
+    assert body["algo"] == {"name": "blade_crack"}
+    assert body["port"] >= 31000
+
+
+def test_precheck_reports_ftp_model_dir_missing(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """FTP 上没有该算法的模型目录:预检失败并给出原因。"""
+
+    _add_node(client, monkeypatch)
+    monkeypatch.setattr(deploy_service, "_check_ftp_model_dir", lambda settings, algo_name: f"FTP 上没有该算法的模型目录:/ipp/suanfa_ipp/{algo_name}。")
+    response = client.post("/api/algorithm-test/services/precheck", json={"algo_name": "no_such_algo", "node_id": "node-1", "base_image": "img"})
     assert response.status_code == 200
     body = response.json()
     assert body["ok"] is False
-    assert any(item["code"] == "model_format_unsupported" for item in body["issues"])
+    assert any(item["code"] == "ftp_model_dir_missing" for item in body["issues"])
+
+
+def test_create_service_missing_algo_dir_lands_failed(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """SVN 工程里没有该算法的 models/<算法名>/pipeline.json:部署失败,日志提示核对服务名。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    monkeypatch.setattr(
+        deploy_service, "_svn_refresh",
+        lambda settings, destination, algo_name, timeout=1800.0: _stub_svn_project(destination, algo_name, with_pipeline=False) or "15440",
+    )
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "wrong-algo-name",
+        "algo_name": "no_such_algo",
+        "node_id": node_id,
+        "request_config": {"url_template": "http://{{host}}/x"},
+        "deploy_config": {"base_image": "img", "start_cmd": "x"},
+    })
+    assert response.status_code == 201
+    payload = _wait_status(client, response.json()["id"], {"failed"})
+    assert payload["status"] == "failed"
+    logs = _wait_deploy_log(client, payload["id"], "请核对算法服务名")
+    assert "no_such_algo" in logs
 
 
 def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
