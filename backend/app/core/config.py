@@ -50,8 +50,8 @@ class Settings:
     agent_auth_header_name: str | None = None
     # 算法服务部署:common_service_onnx 源码目录 / 平台分配端口范围 / 基础镜像白名单(空=不限制)
     algorithm_deploy_source_dir: Path | None = None
-    algorithm_deploy_port_min: int = 20011
-    algorithm_deploy_port_max: int = 20100
+    algorithm_deploy_port_min: int = 31000
+    algorithm_deploy_port_max: int = 31999
     algorithm_deploy_base_images: tuple[str, ...] = ()
 
     @classmethod
@@ -106,8 +106,8 @@ class Settings:
                 if (os.getenv("YWA_ALGO_DEPLOY_SOURCE_DIR") or "").strip()
                 else None
             ),
-            algorithm_deploy_port_min=int(os.getenv("YWA_ALGO_DEPLOY_PORT_MIN", "20011")),
-            algorithm_deploy_port_max=int(os.getenv("YWA_ALGO_DEPLOY_PORT_MAX", "20100")),
+            algorithm_deploy_port_min=int(os.getenv("YWA_ALGO_DEPLOY_PORT_MIN", "31000")),
+            algorithm_deploy_port_max=int(os.getenv("YWA_ALGO_DEPLOY_PORT_MAX", "31999")),
             algorithm_deploy_base_images=tuple(
                 item.strip()
                 for item in os.getenv("YWA_ALGO_DEPLOY_BASE_IMAGES", "").split(",")

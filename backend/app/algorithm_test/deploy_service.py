@@ -92,8 +92,8 @@ def _model_classes(session: Session, model: ModelVersion) -> list[str]:
     return []
 
 
-def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], requested: int | None) -> int:
-    """端口分配:显式指定则校验空闲;否则在配置范围内找空闲(平台已用 + agent 已用)。"""
+def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], requested: int | None, exclude: set[int] | None = None) -> int:
+    """端口分配:显式指定则校验空闲;否则在配置范围内找空闲(平台已用 + agent 已用 + 排除重试撞过的)。"""
 
     used_by_platform = set(
         session.scalars(select(AlgorithmService.port).where(AlgorithmService.status.in_(("creating", "starting", "running"))))
@@ -103,7 +103,7 @@ def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], r
     except ValidationError:
         agent_services = []
     used_by_agent = {int((item.get("spec") or {}).get("host_port") or 0) for item in agent_services}
-    used = {port for port in (*used_by_platform, *used_by_agent) if port}
+    used = {port for port in (*used_by_platform, *used_by_agent, *(exclude or set())) if port}
     if requested is not None:
         if not settings.algorithm_deploy_port_min <= requested <= settings.algorithm_deploy_port_max:
             raise ValidationError(
@@ -117,6 +117,15 @@ def _allocate_port(session: Session, settings: Settings, node: dict[str, Any], r
         if port not in used:
             return port
     raise ValidationError("algorithm_deploy_port_exhausted", "端口范围内没有空闲端口。")
+
+
+# agent 侧 docker 绑定端口失败的报错特征(平台/agent 已用列表之外的真实占用)
+_PORT_CONFLICT_MARKERS = ("port is already allocated", "port is already in use", "address already in use")
+
+
+def _is_port_conflict(message: str) -> bool:
+    lowered = message.lower()
+    return any(marker in lowered for marker in _PORT_CONFLICT_MARKERS)
 
 
 def _deploy_config_defaults(deploy_config: dict, model: ModelVersion, port: int) -> dict:
@@ -431,7 +440,9 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
         _append_deploy_log(session_factory, service_id, f"部署包打包完成({archive.stat().st_size // 1024} KB),上传至节点 {node.get('name')}")
 
         last_stage = "创建容器"
-        remote_client.create_service(node, {
+        # 真实端口占用(平台/agent 已用列表之外的进程)在 agent 绑定端口时才暴露:
+        # 自动换下一个空闲端口重试,最多 3 次,每次换端口记入部署日志
+        spec = {
             "service_id": f"svc_{service_id}",
             "name": config["container_name"],
             "base_image": config["base_image"],
@@ -442,11 +453,35 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             "restart_policy": config["restart_policy"],
             "env": config.get("env") or {},
             "health_timeout_s": config["health_timeout_s"],
-        })
-        last_stage = "上传部署包"
-        remote_client.upload_workspace(node, f"svc_{service_id}", archive)
-        last_stage = "启动容器"
-        remote_client.start_service(node, f"svc_{service_id}")
+        }
+        tried_ports = {host_port}
+        for attempt in range(4):
+            try:
+                remote_client.create_service(node, spec)
+                last_stage = "上传部署包"
+                remote_client.upload_workspace(node, f"svc_{service_id}", archive)
+                last_stage = "启动容器"
+                remote_client.start_service(node, f"svc_{service_id}")
+                break
+            except ValidationError as exc:
+                if attempt >= 3 or not _is_port_conflict(str(exc)):
+                    raise
+                with session_factory() as session:
+                    service = session.get(AlgorithmService, service_id)
+                    if service is None:
+                        raise
+                    new_port = _allocate_port(session, settings, node, None, exclude=tried_ports)
+                    service.port = new_port
+                    service.deploy_config = {**(service.deploy_config or {}), "host_port": new_port}
+                    session.commit()
+                _append_deploy_log(session_factory, service_id, f"端口 {host_port} 被占用,自动改用 {new_port} 重试({attempt + 1}/3)")
+                host_port = new_port
+                spec["host_port"] = new_port
+                tried_ports.add(new_port)
+                try:
+                    remote_client.delete_service(node, f"svc_{service_id}")  # 上次可能留下半创建容器
+                except Exception:  # noqa: BLE001 - 容器不存在时忽略
+                    pass
         _append_deploy_log(session_factory, service_id, f"容器已启动,等待健康探测(超时 {config['health_timeout_s']}s,镜像拉取/启动异常见容器日志)")
         # 轮询 agent 直到终态(健康探测在 agent 侧完成)
         deadline = time.monotonic() + max(60, int(config["health_timeout_s"]) + 60)

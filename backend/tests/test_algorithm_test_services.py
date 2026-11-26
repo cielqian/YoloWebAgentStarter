@@ -147,7 +147,7 @@ def test_create_service_deploys_and_reaches_running(client: TestClient, seeded, 
     payload = _wait_status(client, service_id, {"running", "failed"})
     assert payload["status"] == "running", payload
     assert fake_agent["calls"]["create"]["health_timeout_s"] == 5
-    assert payload["port"] >= 20011
+    assert payload["port"] >= 31000
 
     # 列表惰性同步可读
     listed = client.get("/api/algorithm-test/services").json()
@@ -210,7 +210,7 @@ def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake
     assert "Traceback" in logs or "ValidationError" in logs
 
 
-def _create_running_service(client: TestClient, fake_agent: dict, node_id: str, name: str = "crack-detect-v3", port: int = 20011) -> str:
+def _create_running_service(client: TestClient, fake_agent: dict, node_id: str, name: str = "crack-detect-v3", port: int = 31000) -> str:
     """创建服务并等到 running,返回服务 id。"""
 
     response = client.post("/api/algorithm-test/services", json={
@@ -262,7 +262,7 @@ def test_update_service_name_conflict_rejected(client: TestClient, seeded, fake_
     _configure_settings(client, tmp_path, monkeypatch)
     node_id = _add_node(client, monkeypatch)
     first = _create_running_service(client, fake_agent, node_id, name="svc-first")
-    second = _create_running_service(client, fake_agent, node_id, name="svc-second", port=20012)
+    second = _create_running_service(client, fake_agent, node_id, name="svc-second", port=31001)
 
     response = client.patch(f"/api/algorithm-test/services/{second}", json={"name": "svc-first"})
     assert response.status_code == 409
@@ -296,6 +296,45 @@ def test_update_service_infra_change_redeploys_with_logs(client: TestClient, see
     assert "配置变更,重新部署" in logs
     assert "旧容器已清理" in logs
     assert "部署完成" in logs
+
+
+def test_deploy_port_conflict_auto_bumps_to_next_free_port(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """部署时 agent 绑定端口失败(真实占用):自动换下一个空闲端口重试并记入部署日志。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    attempts = {"n": 0}
+
+    def flaky_create(node, spec):  # noqa: ANN001, ANN202
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise deploy_service.ValidationError(
+                "algorithm_deploy_node_error",
+                f"节点返回 HTTP 500：Bind for 0.0.0.0:{spec['host_port']} failed: port is already allocated",
+            )
+        # 重试通过后才放行 running,避免懒同步抢在换端口前翻转状态
+        fake_agent["state"]["status"] = "running"
+        fake_agent["calls"].setdefault("create", spec)
+        return {"service_id": spec["service_id"], "status": "pending"}
+
+    monkeypatch.setattr(remote_client, "create_service", flaky_create)
+    response = client.post("/api/algorithm-test/services", json={
+        "name": "port-bump-svc",
+        "model_id": "mdl1",
+        "node_id": node_id,
+        "request_config": {"url_template": "http://{{host}}:{{port}}/picAnalyse"},
+        "deploy_config": {"base_image": "img", "start_cmd": "x"},
+    })
+    assert response.status_code == 201, response.text
+    service_id = response.json()["id"]
+    assert response.json()["port"] == 31000  # 默认范围 31000-31999,首个空闲端口
+
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+    assert payload["port"] == 31001
+    assert fake_agent["calls"]["create"]["host_port"] == 31001
+    logs = _wait_deploy_log(client, service_id, "自动改用")
+    assert "端口 31000 被占用,自动改用 31001" in logs
 
 
 def test_update_service_rejected_while_deploying(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:

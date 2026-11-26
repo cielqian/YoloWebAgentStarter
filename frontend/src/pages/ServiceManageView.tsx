@@ -878,7 +878,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
               <AntdInput placeholder="留空 = 默认 models/<tag>;可填如 models/crack_v3" />
             </Form.Item>
             <Form.Item name="env_template" label="环境变量(每行 KEY=VALUE,如 SERVER_PORT/TZ/FTP_*)">
-              <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT=20011\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
+              <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
             </Form.Item>
             {precheck && (
               <Alert
