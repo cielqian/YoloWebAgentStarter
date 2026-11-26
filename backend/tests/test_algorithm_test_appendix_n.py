@@ -267,3 +267,13 @@ def test_normal_image_validation(client: TestClient) -> None:
     # 跨数据集引用被拒
     response = client.patch("/api/algorithm-test/datasets/tds1/images/timg0", json={"normal_image_id": "missing"})
     assert response.status_code == 404
+
+
+def test_appendix_n_callback_root_path_aliases(client: TestClient):
+    """附录N 回调走国网规约的固定根路径(算法容器/分析主机不认 /api 前缀)。"""
+
+    assert client.post("/picAnalyseRetNotify", json={}).json() == {"code": 400}
+    assert client.post("/picAnalyseRetNotify", json={"requestId": "no-such"}).json() == {"code": 400}
+    assert client.post("/algorithmUpdateResult", json={}).json() == {"code": 400}
+    # 根路径别名与 /api 命名空间路由行为一致
+    assert client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={}).json() == {"code": 400}

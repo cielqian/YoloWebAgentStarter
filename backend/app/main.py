@@ -93,6 +93,12 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
     )
     register_error_handlers(app)
     app.include_router(api_router)
+    # 附录N 回调的根路径别名:算法容器/分析主机按国网规约回固定路径(不带 /api 前缀),
+    # 主调用方发的 requestHostIp/Port 指向主平台,路径必须与规约一致,否则回调 404
+    from app.algorithm_test.router import algorithm_update_result, pic_analyse_ret_notify
+
+    app.add_api_route("/picAnalyseRetNotify", pic_analyse_ret_notify, methods=["POST"])
+    app.add_api_route("/algorithmUpdateResult", algorithm_update_result, methods=["POST"])
     return app
 
 
