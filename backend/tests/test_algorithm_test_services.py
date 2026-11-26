@@ -477,6 +477,54 @@ def test_redeploy_service_rejected_while_busy(client: TestClient, seeded, fake_a
         session.commit()
 
 
+def test_deploy_injects_platform_ftp_env(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """部署时注入平台 FTP 设置为容器 env 默认值;用户显式配置的同名变量优先。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    from app.settings.schemas import FtpSettingsUpdate
+    from app.settings.service import SettingsService
+    SettingsService(client.app.state.settings).update_ftp_settings(FtpSettingsUpdate(
+        host="10.9.8.7", port=10021, username="ftp_user1", password="ftp-pass-1",
+    ))
+
+    def _create(name: str, extra_env: dict) -> dict:
+        captured: dict = {}
+
+        def recording_create(node, spec):  # noqa: ANN001, ANN202
+            captured["env"] = spec["env"]
+            return {"service_id": spec["service_id"], "status": "pending"}
+
+        monkeypatch.setattr(remote_client, "create_service", recording_create)
+        response = client.post("/api/algorithm-test/services", json={
+            "name": name,
+            "algo_name": "blade_crack",
+            "node_id": node_id,
+            "request_config": {"url_template": "http://{{host}}/x"},
+            "deploy_config": {"base_image": "img", "start_cmd": "x", "env": extra_env},
+        })
+        assert response.status_code == 201, response.text
+        service_id = response.json()["id"]
+        fake_agent["state"]["status"] = "running"
+        payload = _wait_status(client, service_id, {"running", "failed"})
+        assert payload["status"] == "running", payload
+        return payload, captured["env"]
+
+    payload, env = _create("ftp-inject-svc", {"SERVER_PORT": "20012"})
+    assert env["FTP_HOST"] == "10.9.8.7"
+    assert env["FTP_PORT"] == "10021"
+    assert env["FTP_USERNAME"] == "ftp_user1"
+    assert env["FTP_PASSWORD"] == "ftp-pass-1"
+    assert env["SERVER_PORT"] == "20012"  # 用户显式配置保留
+    logs = _wait_deploy_log(client, payload["id"], "已注入平台 FTP 配置")
+    assert "10.9.8.7:10021" in logs
+    assert "ftp-pass-1" not in logs  # 密码不回显
+
+    # 用户显式给 FTP_HOST 时以用户为准
+    _, env2 = _create("ftp-override-svc", {"FTP_HOST": "10.0.0.9"})
+    assert env2["FTP_HOST"] == "10.0.0.9"
+
+
 def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
     """试跑校验全链路:本地起真 HTTP 服务返回固定 JSON,FTP 上传打桩。"""
 

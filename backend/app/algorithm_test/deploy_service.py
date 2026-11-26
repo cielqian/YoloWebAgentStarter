@@ -649,6 +649,26 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
         _append_deploy_log(session_factory, service_id, f"部署包打包完成({archive.stat().st_size // 1024} KB),上传至节点 {node.get('name')}")
 
         last_stage = "创建容器"
+        # 注入平台 FTP 设置,供算法容器下载图片(utils/ftp_client.py 读 FTP_* 环境变量):
+        # 用户在向导里显式配置的同名变量优先(setdefault),平台设置留空的键沿用工程内置默认值
+        env = dict(config.get("env") or {})
+        try:
+            ftp_settings = SettingsService(settings).get_ftp_settings_internal()
+            if ftp_settings.host:
+                env.setdefault("FTP_HOST", ftp_settings.host)
+            if ftp_settings.port:
+                env.setdefault("FTP_PORT", str(ftp_settings.port))
+            if ftp_settings.username:
+                env.setdefault("FTP_USERNAME", ftp_settings.username)
+            if ftp_settings.password:
+                env.setdefault("FTP_PASSWORD", ftp_settings.password)
+            _append_deploy_log(session_factory, service_id, (
+                f"已注入平台 FTP 配置:FTP_HOST={ftp_settings.host}:{ftp_settings.port}"
+                f" FTP_USERNAME={ftp_settings.username}(密码不回显;容器内可用同名环境变量覆盖)"
+            ))
+        except Exception as exc:  # noqa: BLE001 - FTP 设置读取失败不阻塞部署,容器用工程内置默认值
+            logger.warning("算法服务 %s 读取平台 FTP 设置失败,env 不注入 FTP_*:%s", service_id, exc)
+            _append_deploy_log(session_factory, service_id, f"平台 FTP 设置读取失败({exc.__class__.__name__}),容器使用工程内置 FTP 默认值")
         # 真实端口占用(平台/agent 已用列表之外的进程)在 agent 绑定端口时才暴露:
         # 自动换下一个空闲端口重试,最多 3 次,每次换端口记入部署日志
         spec = {
@@ -660,7 +680,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             "start_cmd": config["start_cmd"],
             "gpu_device": config.get("gpu_device"),
             "restart_policy": config["restart_policy"],
-            "env": config.get("env") or {},
+            "env": env,
             "health_timeout_s": config["health_timeout_s"],
         }
         tried_ports = {host_port}

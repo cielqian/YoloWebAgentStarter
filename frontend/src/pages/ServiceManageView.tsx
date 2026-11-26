@@ -839,8 +839,13 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
             >
               <AntdInput placeholder="留空用镜像 ENTRYPOINT;或如 bash /entrypoint/entrypoint.sh" />
             </Form.Item>
-            <Form.Item name="env_template" label="环境变量(每行 KEY=VALUE,如 SERVER_PORT/TZ/FTP_*)">
-              <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nFTP_HOST=10.x.x.x"} />
+            <Form.Item
+              name="env_template"
+              label="环境变量(每行 KEY=VALUE)"
+              tooltip="平台会自动注入 FTP_HOST/FTP_PORT/FTP_USERNAME/FTP_PASSWORD(取自系统设置里的 FTP 配置),算法容器用它下载图片;此处同名变量可覆盖"
+              extra="自动注入 FTP_*(平台 FTP 设置) + SERVER_PORT/TZ/PYTHONUNBUFFERED 默认值;同名变量以这里为准"
+            >
+              <AntdInput.TextArea rows={4} placeholder={"SERVER_PORT={{container_port}}\nTZ=Asia/Shanghai\nPYTHONUNBUFFERED=1"} />
             </Form.Item>
             {precheck && (
               <Alert

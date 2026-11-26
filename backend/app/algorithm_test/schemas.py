@@ -239,6 +239,8 @@ class ServiceDeployConfig(BaseModel):
     # 附录N 回调模式的等待超时(秒)
     callback_timeout_s: int = Field(default=120, ge=1, le=3600)
     task_type_map: dict[str, str] = Field(default_factory=dict)
+    # 容器环境变量(部署时 -e 注入);平台 FTP 设置(FTP_*)作为默认值,同名键以这里为准
+    env: dict[str, str] = Field(default_factory=dict)
 
 
 class AlgorithmServiceCreate(BaseModel):
