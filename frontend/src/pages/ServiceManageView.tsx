@@ -1129,6 +1129,14 @@ function ValidateModal({ service, testDatasets, onClose }: { service: AlgorithmS
             <AntdTag>HTTP {result.http_status} · {result.latency_ms} ms</AntdTag>
             {result.skipped_placeholders.length > 0 && <AntdTag color="gold">跳过字段: {result.skipped_placeholders.join(", ")}</AntdTag>}
           </Space>
+          {result.raw_response != null && (
+            <div style={{ marginBottom: 8 }}>
+              <Typography.Text type="secondary" style={{ fontSize: 12 }}>算法原始返回(picAnalyse 响应体):</Typography.Text>
+              <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 200, overflow: "auto" }}>
+                {JSON.stringify(result.raw_response, null, 2)}
+              </pre>
+            </div>
+          )}
           {result.callback_payload && (
             <div style={{ marginBottom: 8 }}>
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>算法回调内容(picAnalyseRetNotify):</Typography.Text>

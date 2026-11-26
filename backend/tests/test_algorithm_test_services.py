@@ -601,6 +601,8 @@ def test_validate_service_end_to_end(client: TestClient, seeded, fake_agent, tmp
         # FTP 分发到按次临时目录(/AnalyseData/ywa_tmp_val_...),试跑结束整目录删除
         assert uploaded and uploaded[0][0].startswith("/AnalyseData/ywa_tmp_val_")
         assert deleted == [uploaded[0][0]]
+        # 算法原始返回原样回带
+        assert body["raw_response"]["detections"][0]["label"] == "crack"
         with session_factory() as session:
             image = session.get(TestImage, "timg1")
             assert image.ftp_path == uploaded[0][0] + "/" + image.storage_name
@@ -744,4 +746,5 @@ def test_validate_service_callback_mode(client: TestClient, seeded, tmp_path: Pa
     assert body["detections"][0]["label"] == "crack"
     assert body["detections"][0]["score"] == 0.9123
     assert body["callback_payload"] and body["callback_payload"]["requestId"]
+    assert body["raw_response"] == {"code": 200}  # 回调模式下原始返回 = ACK 应答体
     # 回调模式:延迟删除临时目录(2 分钟后),不影响断言

@@ -599,6 +599,8 @@ export interface ServiceValidateResult {
   image_accuracy: number;
   /** 附录N 异步模式:picAnalyseRetNotify 回调原文(同步模式为 null) */
   callback_payload: Record<string, unknown> | null;
+  /** 算法原始返回:picAnalyse 响应体原样(回调模式为 ACK 应答体) */
+  raw_response: unknown;
 }
 
 // ---------------------------------------------------------------------------

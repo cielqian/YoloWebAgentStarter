@@ -443,6 +443,7 @@ def validate_service(
             false_alarms=comparison["false_alarms"],
             image_accuracy=round(comparison["image_accuracy"], 4),
             callback_payload=callback_payload,
+            raw_response=response,
         )
     finally:
         if waiting:

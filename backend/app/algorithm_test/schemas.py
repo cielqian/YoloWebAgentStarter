@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -369,6 +369,8 @@ class ServiceValidateResponse(BaseModel):
     image_accuracy: float
     # 附录N 异步模式:picAnalyseRetNotify 回调原文(同步模式为 None)
     callback_payload: dict | None = None
+    # 算法原始返回:picAnalyse 响应体原样透传(回调模式为 ACK 应答体)
+    raw_response: Any | None = None
 
 
 class TestAnnotationResponse(BaseModel):
