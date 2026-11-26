@@ -187,14 +187,11 @@ export function TestTaskView() {
     ) },
   ];
 
+  // 页面框架(面板/标题/分区切换)由 AlgorithmTestView 统一渲染:这里只输出本分区内容
   return (
-    <main className="panel workspace-panel" style={{ padding: 20 }}>
+    <>
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
-      <header style={{ marginBottom: 16 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>算法测试 · 测试任务</Typography.Title>
-        <Typography.Text type="secondary">选择运行中的算法服务与测试数据集创建任务;同一服务串行执行,延迟指标独占。</Typography.Text>
-      </header>
       <Tabs
         activeKey={tab}
         onChange={(key) => setTab(key as "tasks" | "records")}
@@ -293,7 +290,7 @@ export function TestTaskView() {
       {compareResult && (
         <CompareModal result={compareResult} onClose={() => setCompareResult(null)} />
       )}
-    </main>
+    </>
   );
 }
 

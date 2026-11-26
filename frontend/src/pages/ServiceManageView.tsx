@@ -264,14 +264,11 @@ export function ServiceManageView() {
     },
   ];
 
+  // 页面框架(面板/标题/分区切换)由 AlgorithmTestView 统一渲染:这里只输出本分区内容
   return (
-    <main className="panel workspace-panel" style={{ padding: 20 }}>
+    <>
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
-      <header style={{ marginBottom: 16 }}>
-        <Typography.Title level={4} style={{ margin: 0 }}>算法测试 · 算法服务</Typography.Title>
-        <Typography.Text type="secondary">把模型部署为远程 Agent 节点上的容器化 HTTP 服务,配置调用协议后供测试任务调用。</Typography.Text>
-      </header>
       <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between" }}>
         <Space>
           <Typography.Text type="secondary">共 {services.length} 个服务 · {nodes.filter((node) => node.status === "online" && node.services_supported).length} 个节点可用</Typography.Text>
@@ -364,7 +361,7 @@ export function ServiceManageView() {
           onClose={() => setValidateTarget(undefined)}
         />
       )}
-    </main>
+    </>
   );
 }
 

@@ -48,6 +48,11 @@ const dataset = {
 
 const apiMocks = vi.hoisted(() => ({
   listTestDatasets: vi.fn(),
+  listAlgorithmServices: vi.fn(),
+  listModels: vi.fn(),
+  listDeployNodes: vi.fn(),
+  listTestTasks: vi.fn(),
+  listTestRecords: vi.fn(),
   createTestDataset: vi.fn(),
   createTestDatasetFromFtp: vi.fn(),
   cancelTestDatasetImport: vi.fn(),
@@ -77,6 +82,12 @@ let root: Root | null = null;
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.listTestDatasets.mockResolvedValue([dataset]);
+  // 算法服务 / 测试任务分区(常驻切换器可直达)
+  apiMocks.listAlgorithmServices.mockResolvedValue([]);
+  apiMocks.listModels.mockResolvedValue({ items: [], total: 0 });
+  apiMocks.listDeployNodes.mockResolvedValue([]);
+  apiMocks.listTestTasks.mockResolvedValue([]);
+  apiMocks.listTestRecords.mockResolvedValue([]);
   apiMocks.listFtp.mockResolvedValue({ path: "/", entries: [
     { name: "2024Q3", path: "/2024Q3", is_dir: true, size: null, modified: null },
     { name: "data.zip", path: "/data.zip", is_dir: false, size: 2048, modified: null },
@@ -117,6 +128,31 @@ const clickByText = (elements: NodeListOf<HTMLElement> | HTMLElement[], text: st
 };
 
 describe("AlgorithmTestView 测试数据集管理", () => {
+  it("分区切换器常驻:算法服务/测试任务下可一键返回其它分区", async () => {
+    render();
+    await act(async () => {});
+    expect(document.body.textContent).toContain("算法测试 · 测试数据集");
+
+    const switchTo = async (label: string) => {
+      const item = Array.from(document.body.querySelectorAll(".ant-segmented-item")).find((node) => (node.textContent ?? "").includes(label)) as HTMLElement;
+      if (!item) throw new Error(`segmented "${label}" not found`);
+      act(() => { ((item.querySelector("input") ?? item) as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+      await act(async () => {});
+    };
+
+    await switchTo("算法服务");
+    expect(document.body.textContent).toContain("算法测试 · 算法服务");
+    // 切换器仍可见(父级导航常驻)
+    expect(document.body.querySelector(".ant-segmented")).toBeTruthy();
+    // 一键返回测试数据集
+    await switchTo("测试数据集");
+    expect(document.body.textContent).toContain("算法测试 · 测试数据集");
+    expect(document.body.textContent).toContain("新建数据集");
+    await switchTo("测试任务");
+    expect(document.body.textContent).toContain("算法测试 · 测试任务");
+    expect(document.body.textContent).toContain("创建测试任务");
+  });
+
   it("渲染数据集列表与统计信息", async () => {
     render();
     await act(async () => {});

@@ -88,6 +88,22 @@ function taskLabel(taskType: TestTaskType): string {
 /** 列表页 / 预期标注页 两种内部形态。 */
 type PageMode = { kind: "list" } | { kind: "annotation"; dataset: TestDataset; image: ImageItem };
 
+/** 各分区的标题与说明(页头对所有分区常驻,分区切换即返回上级导航)。 */
+const SECTION_META: Record<"datasets" | "services" | "tasks", { title: string; subtitle: string }> = {
+  datasets: {
+    title: "算法测试 · 测试数据集",
+    subtitle: "管理独立的测试数据集并标记预期结果,任务执行时按 FTP 相对路径分发给算法服务。",
+  },
+  services: {
+    title: "算法测试 · 算法服务",
+    subtitle: "把算法部署为远程 Agent 节点上的容器化 HTTP 服务,配置调用协议后供测试任务调用。",
+  },
+  tasks: {
+    title: "算法测试 · 测试任务",
+    subtitle: "选择运行中的算法服务与测试数据集创建任务;同一服务串行执行,延迟指标独占。",
+  },
+};
+
 /**
  * 算法测试模块(P1):测试数据集管理 + 预期结果标注。
  * 与训练数据集完全独立;后续阶段在此模块内追加 算法服务管理 / 测试任务 / 记录。
@@ -343,14 +359,6 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     }
   };
 
-  if (section === "services") {
-    return <ServiceManageView />;
-  }
-
-  if (section === "tasks") {
-    return <TestTaskView />;
-  }
-
   if (mode.kind === "annotation") {
     return (
       <>
@@ -463,6 +471,7 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
       {uploadProgress && <UploadProgressToast label="上传测试图片" progress={uploadProgress.progress} />}
+      {/* 模块级导航常驻:任意分区下都可一键切回其它分区(antd 页头布局) */}
       <header style={{ marginBottom: 16 }}>
         <Segmented
           value={section}
@@ -474,11 +483,16 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
           ]}
           style={{ marginBottom: 8 }}
         />
-        <Typography.Title level={4} style={{ margin: 0 }}>算法测试 · 测试数据集</Typography.Title>
-        <Typography.Text type="secondary">
-          管理独立的测试数据集并标记预期结果,任务执行时按 FTP 相对路径分发给算法服务。
-        </Typography.Text>
+        <Typography.Title level={4} style={{ margin: 0 }}>{SECTION_META[section].title}</Typography.Title>
+        <Typography.Text type="secondary">{SECTION_META[section].subtitle}</Typography.Text>
       </header>
+      {section === "services" ? (
+        <ServiceManageView />
+      ) : section === "tasks" ? (
+        <TestTaskView />
+      ) : (
+      <>
+
       <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between", gap: 12 }}>
         <Space>
           <Typography.Text type="secondary">共 {datasets.length} 个测试数据集</Typography.Text>
@@ -546,6 +560,8 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
           });
         }}
       />
+      </>
+      )}
     </main>
   );
 }
