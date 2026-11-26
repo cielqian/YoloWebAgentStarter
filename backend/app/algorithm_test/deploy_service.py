@@ -128,11 +128,15 @@ def _is_port_conflict(message: str) -> bool:
     return any(marker in lowered for marker in _PORT_CONFLICT_MARKERS)
 
 
+# 容器端口默认值:goldwind runtime 服务监听 20012(SERVER_PORT 环境变量可覆盖)
+_DEFAULT_CONTAINER_PORT = 20012
+
+
 def _deploy_config_defaults(deploy_config: dict, model: ModelVersion, port: int) -> dict:
     config = dict(deploy_config or {})
     config.setdefault("base_image", "")
     config.setdefault("container_name", "")
-    config.setdefault("container_port", port)
+    config.setdefault("container_port", _DEFAULT_CONTAINER_PORT)
     config.setdefault("start_cmd", "")
     config.setdefault("model_target_dir", "")
     config.setdefault("health_timeout_s", 120)

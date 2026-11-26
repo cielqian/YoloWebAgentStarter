@@ -458,7 +458,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
         node_id: editing.node_id,
         base_image: dc.base_image ?? "",
         host_port: editing.port ?? dc.host_port ?? null,
-        container_port: dc.container_port ?? 8000,
+        container_port: dc.container_port ?? 20012,
         start_cmd: dc.start_cmd ?? "",
         model_target_dir: dc.model_target_dir ?? "",
         health_timeout_s: dc.health_timeout_s ?? 120,
@@ -590,7 +590,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
       }
       const key = trimmed.slice(0, separator).trim();
       const value = trimmed.slice(separator + 1)
-        .replace(/\{\{container_port\}\}/g, String(values.container_port ?? values.host_port ?? 8000))
+        .replace(/\{\{container_port\}\}/g, String(values.container_port ?? values.host_port ?? 20012))
         .trim();
       env[key] = value;
     }
@@ -763,7 +763,7 @@ function CreateServiceWizard({ open, editing, models, nodes, busy, onClose, onCr
           bbox_format: "xyxy",
           health_timeout_s: 120,
           restart_policy: "no",
-          container_port: 8000,
+          container_port: 20012,
           response_mode: "sync",
           callback_timeout_s: 120,
           model_target_dir: "",
