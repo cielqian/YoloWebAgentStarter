@@ -628,6 +628,42 @@ def get_record(record_id: str, session: Session = Depends(get_session)):
     }
 
 
+@router.get("/records/{record_id}/images-metrics.csv")
+def export_record_image_metrics(record_id: str, request: Request):
+    """逐图指标明细 CSV:每图 gt/pred 计数与 tp/fp/fn、整图准确率(任务 conf/IoU 口径)。"""
+
+    import csv
+    import io
+
+    from app.algorithm_test import metrics as metrics_module
+    from app.algorithm_test import task_runner
+
+    metric_images, params = task_runner._load_metric_images(request.app.state.database.session_factory, record_id)
+    conf = float(params.get("confidence", 0.25))
+    iou = float(params.get("iou", 0.5))
+    buffer = io.StringIO()
+    writer = csv.writer(buffer)
+    writer.writerow(["file_name", "image_id", "gt_count", "pred_count", "tp", "fp", "fn", "image_accuracy", "image_precision", "image_recall"])
+    for image in metric_images:
+        pairs = metrics_module.match_image(image, iou)
+        tp = len(pairs)
+        matched_preds = {pair[0] for pair in pairs}
+        matched_gts = {pair[1] for pair in pairs}
+        pred_count = sum(1 for detection in image.detections if detection.score >= conf)
+        fp = pred_count - tp
+        fn = sum(1 for index, truth in enumerate(image.ground_truth) if not truth.difficult and index not in matched_gts)
+        accuracy = 1 if fp == 0 and fn == 0 else 0
+        precision = tp / (tp + fp) if tp + fp else ""
+        recall = tp / (tp + fn) if tp + fn else ""
+        writer.writerow([image.file_name or image.image_id, image.image_id, len(image.ground_truth), pred_count, tp, fp, fn, accuracy, precision, recall])
+    content = "﻿" + buffer.getvalue()  # BOM:Excel 直接打开不乱码
+    return Response(
+        content=content,
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f"attachment; filename=record-{record_id}-images.csv"},
+    )
+
+
 @router.get("/records/{record_id}/images")
 def get_record_images(record_id: str, offset: int = Query(default=0, ge=0), limit: int = Query(default=50, ge=1, le=200), session: Session = Depends(get_session)):
     from app.core.models import AlgorithmTestImageResult

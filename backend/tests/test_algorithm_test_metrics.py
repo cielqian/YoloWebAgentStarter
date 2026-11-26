@@ -196,3 +196,59 @@ class TestLatency:
     def test_empty(self) -> None:
         stats = latency_percentiles([], warmup_discard=3)
         assert stats["mean"] is None
+
+
+class TestDetectionConfusion:
+    def test_counts_diagonal_wrong_class_and_background(self) -> None:
+        # 1 正确 + 1 错类(位置盖住 GT2 但类别不同) + 1 纯误检;无漏检
+        images = [ImageInput(
+            detections=[det("crack", 0.9, (0, 0, 10, 10)), det("rust", 0.8, (50, 50, 10, 10)), det("rust", 0.7, (100, 100, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10)), gt("crack", (50, 50, 10, 10))],
+        )]
+        result = compute_detection_metrics(images, conf=0.5, iou=0.5)
+        matrix = result["confusion"]["matrix"]
+        # 行=crack(真实): 正确 1;rust 盖住 GT2 位置 → 错类非对角 1;无漏检 → 背景列 0
+        assert matrix[0] == [1, 1, 0]
+        assert matrix[1] == [0, 0, 0]
+        # 背景行: 纯误检 rust 1
+        assert matrix[2] == [0, 1, 0]
+
+    def test_missed_gt_goes_to_background_column(self) -> None:
+        images = [ImageInput(
+            detections=[det("crack", 0.9, (0, 0, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10)), gt("crack", (50, 50, 10, 10))],
+        )]
+        result = compute_detection_metrics(images, conf=0.5, iou=0.5)
+        # 没有其它预测类别 → 矩阵只有 crack + 背景
+        assert result["confusion"]["classes"] == ["crack", "(背景)"]
+        assert result["confusion"]["matrix"] == [[1, 1], [0, 0]]  # 对角 1 + 漏检进背景列
+
+
+class TestDetectionByArea:
+    def test_buckets(self) -> None:
+        # small(100px²) 命中;medium(2500px²) 漏检;另一预测落在 large 区域 → 每档独立计 FP
+        images = [ImageInput(
+            detections=[det("crack", 0.9, (0, 0, 10, 10)), det("crack", 0.8, (100, 100, 100, 100))],
+            ground_truth=[gt("crack", (0, 0, 10, 10)), gt("crack", (10, 10, 50, 50))],
+        )]
+        result = compute_detection_metrics(images, conf=0.5, iou=0.5)
+        rows = {row["bucket"]: row for row in result["by_area"]}
+        assert rows["small"]["support"] == 1 and rows["small"]["tp"] == 1 and rows["small"]["fn"] == 0
+        assert rows["medium"]["support"] == 1 and rows["medium"]["tp"] == 0 and rows["medium"]["fn"] == 1
+        assert rows["large"]["support"] == 0 and rows["large"]["fp"] == 2 and rows["large"]["fn"] == 0
+
+
+class TestPrCurve:
+    def test_points_sorted_by_conf(self) -> None:
+        images = [ImageInput(
+            detections=[det("a", 0.9, (0, 0, 10, 10)), det("a", 0.6, (200, 200, 10, 10)), det("a", 0.8, (0, 0, 10, 10))],
+            ground_truth=[gt("a", (0, 0, 10, 10))],
+        )]
+        result = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        curve = result["pr_curve"]["a"]
+        assert curve["n_gt"] == 1
+        points = curve["points"]
+        assert [point["conf"] for point in points] == [0.9, 0.8, 0.6]
+        assert points[0]["tp"] == 1 and points[0]["precision"] == pytest.approx(1.0)
+        assert points[1]["fp"] == 1 and points[1]["precision"] == pytest.approx(0.5)
+        assert points[2]["precision"] == pytest.approx(0.3333, abs=1e-4)

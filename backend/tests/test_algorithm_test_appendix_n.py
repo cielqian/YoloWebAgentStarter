@@ -277,3 +277,30 @@ def test_appendix_n_callback_root_path_aliases(client: TestClient):
     assert client.post("/algorithmUpdateResult", json={}).json() == {"code": 400}
     # 根路径别名与 /api 命名空间路由行为一致
     assert client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={}).json() == {"code": 400}
+
+
+def test_record_images_metrics_csv(client: TestClient, monkeypatch) -> None:
+    """逐图指标明细 CSV:任务跑完后可导出,行数=图片数,计数与口径正确。"""
+
+    import csv as _csv
+    import io as _io
+
+    _seed(client)
+    _patch_invocation(monkeypatch, [], client)
+    response = client.post("/api/algorithm-test/tasks", json={"name": "CSV导出", "service_id": "asvc1", "test_dataset_id": "tds1"})
+    assert response.status_code == 201, response.text
+    payload = _wait_status(client, response.json()["id"], {"completed", "failed"})
+    assert payload["status"] == "completed", payload.get("error_message")
+
+    records = client.get("/api/algorithm-test/records").json()
+    record_id = records[0]["id"]
+    response = client.get(f"/api/algorithm-test/records/{record_id}/images-metrics.csv")
+    assert response.status_code == 200
+    assert "text/csv" in response.headers["content-type"]
+    rows = list(_csv.reader(_io.StringIO(response.text.lstrip("﻿"))))
+    assert rows[0][:4] == ["file_name", "image_id", "gt_count", "pred_count"]
+    assert len(rows) == 2  # 表头 + 1 张图
+    # 预测(判别-破损)与标注同类别同位置:tp=1, fp=0, fn=0, 整图准确
+    assert rows[1][2:] == ["1", "1", "1", "0", "0", "1", "1.0", "1.0"]
+    # 404:不存在的记录
+    assert client.get("/api/algorithm-test/records/no-such/images-metrics.csv").status_code == 404

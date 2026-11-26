@@ -663,6 +663,12 @@ export interface TestRecordDetail extends TestRecordSummary {
       top1_accuracy: number; macro_precision: number; macro_recall: number; macro_f1: number;
       confusion: number[][]; classes: string[];
     };
+    /** 检测混淆矩阵:行=真实类别(+背景),列=预测类别(+背景);背景列=漏检,背景行=误检 */
+    confusion?: { classes: string[]; matrix: number[][] };
+    /** 按 GT 面积分段(COCO 口径 small/medium/large)的 point 指标 */
+    by_area?: Array<{ bucket: string; support: number; tp: number; fp: number; fn: number; precision: number; recall: number }>;
+    /** P-R 曲线数据(任务 IoU 阈值,按类别) */
+    pr_curve?: Record<string, { n_gt: number; points: Array<{ conf: number; precision: number; recall: number; tp: number; fp: number }> }>;
     error_samples?: {
       missed: Array<{ image: string; gt_class: string }>;
       false_positive: Array<{ image: string; pred_class: string; score: number }>;

@@ -458,9 +458,16 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
     return latencies
 
 
-def _compute_record_metrics(factory: sessionmaker[Session], record_id: str, latencies: list[float]) -> None:
+def _load_metric_images(factory: sessionmaker[Session], record_id: str) -> tuple[list[ImageInput], dict]:
+    """装载一次记录的比对输入(预测 vs 标注 → 纯数据 ImageInput)与任务参数。
+
+    指标计算与逐图明细导出共用;记录不存在时抛 NotFoundError。
+    """
+
     with factory() as session:
         record = session.get(AlgorithmTestRecord, record_id)
+        if record is None:
+            raise NotFoundError("algorithm_test_record_not_found", "Test record was not found.")
         task = session.get(AlgorithmTestTask, record.task_id)
         dataset = session.get(TestDataset, record.test_dataset_id)
         class_labels = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == dataset.id))}
@@ -471,7 +478,17 @@ def _compute_record_metrics(factory: sessionmaker[Session], record_id: str, late
         for result in session.scalars(select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id, AlgorithmTestImageResult.status == "ok")):
             image = session.get(TestImage, result.test_image_id)
             metric_images.append(_metric_image(image, result.predictions or [], annotations_by_image.get(result.test_image_id, []), class_labels))
-        params = task.params or {}
+        params = (task.params or {}) if task else {}
+        return metric_images, params
+
+
+def _compute_record_metrics(factory: sessionmaker[Session], record_id: str, latencies: list[float]) -> None:
+    metric_images, params = _load_metric_images(factory, record_id)
+    with factory() as session:
+        record = session.get(AlgorithmTestRecord, record_id)
+        if record is None:
+            return
+        dataset = session.get(TestDataset, record.test_dataset_id)
         record.metrics_auto = compute_metrics(
             metric_images,
             task_type=dataset.task_type,

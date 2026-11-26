@@ -317,7 +317,12 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
             { value: "reviewed", label: record.metrics_reviewed ? "复核口径" : "复核口径(未复核)" },
           ]}
         />
-        <AntdButton type="primary" size="small" disabled={busy} onClick={onFinishReview}>完成复核</AntdButton>
+        <Space size={8}>
+          <a href={apiUrl(`/api/algorithm-test/records/${record.id}/images-metrics.csv`)} download>
+            <AntdButton size="small">导出逐图明细</AntdButton>
+          </a>
+          <AntdButton type="primary" size="small" disabled={busy} onClick={onFinishReview}>完成复核</AntdButton>
+        </Space>
       </Flex>
       {record.error_message && <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={record.error_message} />}
       <Card size="small" style={{ marginBottom: 12 }}>
@@ -368,6 +373,44 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
               { title: "P", key: "precision", width: 80, render: (_, row) => (row.precision * 100).toFixed(1) },
               { title: "R", key: "recall", width: 80, render: (_, row) => (row.recall * 100).toFixed(1) },
               { title: "F1", key: "f1", width: 80, render: (_, row) => row.f1.toFixed(3) },
+            ]}
+          />
+        </Card>
+      )}
+      {metrics.confusion && !metrics.classify && (
+        <Card size="small" title="混淆矩阵" style={{ marginBottom: 12 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>真实(行) → 预测(列);背景列 = 漏检,背景行 = 误检。类别无关 IoU 匹配,非对角即错类。</Typography.Text>
+          <div style={{ display: "grid", gridTemplateColumns: `auto repeat(${metrics.confusion.classes.length}, minmax(56, 1fr))`, gap: 4, fontSize: 12, marginTop: 8 }}>
+            <span />
+            {metrics.confusion.classes.map((name) => <Typography.Text key={name} style={{ fontSize: 11 }}>{name}</Typography.Text>)}
+            {metrics.confusion.classes.map((truthName, rowIndex) => (
+              <>
+                <Typography.Text key={truthName} style={{ fontSize: 11 }}>{truthName}</Typography.Text>
+                {metrics.confusion!.classes.map((predName, colIndex) => {
+                  const count = metrics.confusion!.matrix[rowIndex]?.[colIndex] ?? 0;
+                  const diagonal = rowIndex === colIndex && rowIndex < metrics.confusion!.classes.length - 1;
+                  return <span key={`${truthName}-${predName}`} style={{ background: count ? (diagonal ? "#f6ffed" : "#fff1f0") : "#fafafa", padding: "2px 6px", borderRadius: 4, textAlign: "center" }}>{count || ""}</span>;
+                })}
+              </>
+            ))}
+          </div>
+        </Card>
+      )}
+      {metrics.by_area && (
+        <Card size="small" title="面积分段指标(GT 面积分档,各档独立匹配)" style={{ marginBottom: 12 }}>
+          <Table
+            size="small"
+            rowKey="bucket"
+            pagination={false}
+            dataSource={metrics.by_area}
+            columns={[
+              { title: "分档", dataIndex: "bucket", key: "bucket", width: 90, render: (_, row) => ({ small: "小目标", medium: "中目标", large: "大目标" })[row.bucket as "small" | "medium" | "large"] ?? row.bucket },
+              { title: "标注数", dataIndex: "support", key: "support", width: 80 },
+              { title: "TP", dataIndex: "tp", key: "tp", width: 60 },
+              { title: "FP", dataIndex: "fp", key: "fp", width: 60 },
+              { title: "FN", dataIndex: "fn", key: "fn", width: 60 },
+              { title: "P", key: "precision", width: 80, render: (_, row) => `${(row.precision * 100).toFixed(1)}%` },
+              { title: "R", key: "recall", width: 80, render: (_, row) => `${(row.recall * 100).toFixed(1)}%` },
             ]}
           />
         </Card>

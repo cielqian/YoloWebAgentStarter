@@ -142,6 +142,28 @@ def average_precision(flags: list[tuple[float, bool]], n_gt: int) -> float:
     return ap
 
 
+def pr_points(flags: list[tuple[float, bool]], n_gt: int) -> list[dict[str, Any]]:
+    """P-R 曲线数据点(任务 IoU 阈值):按分数降序累积 (conf, precision, recall, tp, fp)。"""
+
+    ordered = sorted(flags, key=lambda item: -item[0])
+    tp = 0
+    fp = 0
+    points: list[dict[str, Any]] = []
+    for score, is_tp in ordered:
+        if is_tp:
+            tp += 1
+        else:
+            fp += 1
+        points.append({
+            "conf": round(score, 4),
+            "precision": round(tp / (tp + fp), 4),
+            "recall": round(tp / n_gt, 4) if n_gt else 0.0,
+            "tp": tp,
+            "fp": fp,
+        })
+    return points
+
+
 def _classes_of(images: list[ImageInput]) -> list[str]:
     seen: dict[str, int] = {}
     for image in images:
@@ -195,6 +217,118 @@ def _error_samples(images: list[ImageInput], matched: dict[str, set[tuple[int, i
         "wrong_class": wrong_class[:200],
         "low_confidence": low_confidence[:200],
     }
+
+
+def _match_class_agnostic(image: ImageInput, iou_threshold: float) -> list[tuple[int, int, float]]:
+    """类别无关的贪心匹配(混淆矩阵用):预测按分数降序,与任意类别未匹配 GT 取最大 IoU。
+
+    与 match_image 的区别:类别不同但位置命中(IoU 达标)也配对——混淆矩阵要
+    把这类错配放进 [真实类别 × 预测类别] 的非对角格子。
+    """
+
+    order = sorted(range(len(image.detections)), key=lambda index: -image.detections[index].score)
+    available = set(range(len(image.ground_truth)))
+    pairs: list[tuple[int, int, float]] = []
+    for pred_index in order:
+        best_index, best_iou = None, 0.0
+        for gt_index in available:
+            iou = _shape_iou(image.detections[pred_index], image.ground_truth[gt_index])
+            if iou > best_iou:
+                best_index, best_iou = gt_index, iou
+        if best_index is not None and best_iou >= iou_threshold:
+            available.discard(best_index)
+            pairs.append((pred_index, best_index, best_iou))
+    return pairs
+
+
+BACKGROUND = "(背景)"  # 混淆矩阵的背景类:行 = 误检,列 = 漏检
+
+
+def _confusion_matrix(images: list[ImageInput], *, conf: float, iou: float) -> dict[str, Any]:
+    """检测混淆矩阵(类别无关 IoU 匹配):对角 = 正确,非对角 = 错类,背景列 = 漏检,背景行 = 误检。
+
+    行 = 真实类别(+背景),列 = 预测类别(+背景);difficult 未配对不计数。
+    """
+
+    classes = sorted({truth.label for image in images for truth in image.ground_truth if not truth.difficult} | {detection.label for image in images for detection in image.detections})
+    size = len(classes)
+    index_of = {name: idx for idx, name in enumerate(classes)}
+    matrix = [[0] * (size + 1) for _ in range(size + 1)]
+    for image in images:
+        pairs = _match_class_agnostic(image, iou)
+        matched_preds = {pair[0] for pair in pairs}
+        matched_gts = {pair[1] for pair in pairs}
+        for pred_index, gt_index, _ in pairs:
+            truth_label = image.ground_truth[gt_index].label
+            pred_label = image.detections[pred_index].label
+            if truth_label in index_of and pred_label in index_of:
+                matrix[index_of[truth_label]][index_of[pred_label]] += 1
+        for gt_index, truth in enumerate(image.ground_truth):
+            if truth.difficult or gt_index in matched_gts:
+                continue
+            if truth.label in index_of:
+                matrix[index_of[truth.label]][size] += 1  # 漏检 → 背景列
+        for pred_index, detection in enumerate(image.detections):
+            if detection.score < conf or pred_index in matched_preds:
+                continue
+            if detection.label in index_of:
+                matrix[size][index_of[detection.label]] += 1  # 误检 → 背景行
+    return {"classes": [*classes, BACKGROUND], "matrix": matrix}
+
+
+def _gt_area(truth: GroundTruthInput) -> float:
+    """标注面积:多边形用鞋带公式,bbox 用宽高乘积;无形状记 0。"""
+
+    if truth.polygon:
+        points = truth.polygon
+        return abs(sum(points[i][0] * points[(i + 1) % len(points)][1] - points[(i + 1) % len(points)][0] * points[i][1] for i in range(len(points)))) / 2.0
+    if truth.bbox:
+        return max(0.0, truth.bbox[2]) * max(0.0, truth.bbox[3])
+    return 0.0
+
+
+# 面积分段(COCO 口径):按 GT 面积分小/中/大目标,阈值 32² 与 96² 像素
+AREA_BUCKETS: tuple[tuple[str, float, float], ...] = (
+    ("small", 0.0, 1024.0),
+    ("medium", 1024.0, 9216.0),
+    ("large", 9216.0, float("inf")),
+)
+
+
+def _by_area(images: list[ImageInput], *, conf: float, iou: float) -> list[dict[str, Any]]:
+    """按 GT 面积分段的 point 指标:每档只保留该档 GT 重新匹配(COCO 面积分段口径)。
+
+    注意:同一预测在多档里都可能未配对,各档 FP 独立统计,各档相加不等于整体。
+    """
+
+    rows: list[dict[str, Any]] = []
+    for bucket, low, high in AREA_BUCKETS:
+        tp = fp = fn = support = 0
+        for image in images:
+            bucket_gt_indices = [index for index, truth in enumerate(image.ground_truth) if not truth.difficult and low <= _gt_area(truth) < high]
+            support += len(bucket_gt_indices)
+            sub = ImageInput(
+                image_id=image.image_id,
+                detections=image.detections,
+                ground_truth=[image.ground_truth[index] for index in bucket_gt_indices],
+            )
+            pairs = match_image(sub, iou)
+            matched_preds = {pair[0] for pair in pairs}
+            tp += len(pairs)
+            fp += sum(1 for index, detection in enumerate(image.detections) if detection.score >= conf and index not in matched_preds)
+            fn += len(bucket_gt_indices) - len(pairs)
+        precision = tp / (tp + fp) if tp + fp else 0.0
+        recall = tp / (tp + fn) if tp + fn else 0.0
+        rows.append({
+            "bucket": bucket,
+            "support": support,
+            "tp": tp,
+            "fp": fp,
+            "fn": fn,
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+        })
+    return rows
 
 
 def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: float, iou_basis: str = "bbox") -> dict[str, Any]:
@@ -302,6 +436,12 @@ def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: flo
         "map50": mean_ap(0.5),
         "map50_95": round(sum(valid_5095) / len(valid_5095), 4) if valid_5095 else None,
         "per_class": per_class_rows,
+        "confusion": _confusion_matrix(images, conf=conf, iou=iou),
+        "by_area": _by_area(images, conf=conf, iou=iou),
+        "pr_curve": {
+            cls: {"n_gt": flags_n_gt, "points": pr_points(flags, flags_n_gt)}
+            for cls, (flags, flags_n_gt) in ((cls, class_flags(cls, iou)) for cls in classes)
+        },
         "error_samples": _error_samples(images, matched_by_image, conf, iou),
     }
 
