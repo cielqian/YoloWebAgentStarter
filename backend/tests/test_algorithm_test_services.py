@@ -186,7 +186,13 @@ def test_create_service_without_source_dir_uses_bundled_baseline(client: TestCli
     assert payload["status"] == "running", payload
     import io
     import zipfile as zf
-    assert "common_service_onnx/main.py" in zf.ZipFile(io.BytesIO(uploaded["bytes"])).namelist()
+    names = zf.ZipFile(io.BytesIO(uploaded["bytes"])).namelist()
+    # 包根 = 容器 /workspace:launcher.py 平铺在根(镜像 ENTRYPOINT 找它),模型在 models/<tag>/ 下
+    assert "launcher.py" in names
+    assert "main.py" in names
+    assert "logs/.keep" in names
+    assert any(name.startswith("models/") and name.endswith(".onnx") for name in names)
+    assert not any(name.startswith("common_service_onnx/") for name in names)
 
 
 def test_create_service_failure_lands_on_failed(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:

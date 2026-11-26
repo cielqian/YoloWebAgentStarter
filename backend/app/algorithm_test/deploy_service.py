@@ -203,6 +203,22 @@ def _zip_workspace(workspace_parent: Path, archive: Path) -> None:
                 bundle.write(path, path.relative_to(workspace_parent))
 
 
+def _package_workspace(workspace_root: Path, archive: Path) -> None:
+    """部署包结构 = agent 解压根(即容器 /workspace 挂载内容)。
+
+    common_service_onnx 的「内容」平铺在包根:launcher.py 位于 /workspace/launcher.py,
+    与 goldwind runtime 镜像 ENTRYPOINT(python3 /workspace/launcher.py)对齐;
+    另放 logs/.keep 使解压出 logs/ 目录,agent 会附加挂载 /logs(与 /workspace/logs 同源)。
+    """
+
+    source_root = workspace_root / "common_service_onnx"
+    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as bundle:
+        for path in sorted(source_root.rglob("*")):
+            if path.is_file():
+                bundle.write(path, path.relative_to(source_root))
+        bundle.writestr("logs/.keep", "")
+
+
 _LOG_MAX_CHARS = 60_000
 
 
@@ -434,9 +450,9 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
         _append_deploy_log(session_factory, service_id, f"部署包组包完成 tag={tag} 模型目录={config.get('model_target_dir') or f'models/{tag}'}")
         update(status="starting")
 
-        # 部署包:workspace 目录(common_service_onnx/ + logs/)整体 zip
+        # 部署包:common_service_onnx 内容平铺在包根(agent 解压根即容器 /workspace)
         archive = workspace_root / "package.zip"
-        _zip_workspace(workspace_root, archive)
+        _package_workspace(workspace_root, archive)
         _append_deploy_log(session_factory, service_id, f"部署包打包完成({archive.stat().st_size // 1024} KB),上传至节点 {node.get('name')}")
 
         last_stage = "创建容器"
