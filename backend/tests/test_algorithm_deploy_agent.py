@@ -186,3 +186,73 @@ def test_build_workspace_broken_install_still_errors(tmp_path: Path, monkeypatch
     with pytest.raises(ValidationError) as excinfo:
         build_workspace(tmp_path / "deploy", tmp_path / "empty", "tag", tmp_path / "m.onnx", "onnx", ["a"], 0.25, 0.5, 1, 640)
     assert excinfo.value.error_code == "algorithm_serving_code_missing"
+
+
+def _run_deploy_capture(monkeypatch, manager, service_id: str) -> list[list[str]]:
+    """直接驱动 _deploy 并捕获全部 docker 命令(docker 不可用环境也可测)。"""
+
+    import subprocess
+
+    commands: list[list[str]] = []
+
+    def fake_docker(args, timeout=None):  # noqa: ANN001, ANN202
+        commands.append(list(args))
+        return subprocess.CompletedProcess(args, 0, stdout="container-id-123\n", stderr="")
+
+    monkeypatch.setattr(manager, "_docker", fake_docker)
+    monkeypatch.setattr(manager, "_container_state_by_name", lambda name: None)
+    monkeypatch.setattr(manager, "_image_present", lambda image: True)
+    monkeypatch.setattr(manager, "_wait_healthy", lambda port, timeout: True)
+    manager._deploy(service_id)
+    return commands
+
+
+def _ready_service(manager, service_id: str, gpu_device) -> None:
+    """注入 ready 状态的服务记录(绕开 docker 依赖)。"""
+
+    manager.services[service_id] = {
+        "service_id": service_id,
+        "spec": {"name": f"c-{service_id}", "base_image": "img", "host_port": 8000, "container_port": 8000,
+                 "start_cmd": "x", "restart_policy": "no", "gpu_device": gpu_device, "env": {}, "health_timeout_s": 5},
+        "status": "ready", "error": None, "container_id": None, "created_at": 0, "started_at": None, "stopped_at": None,
+    }
+    manager.workspace(service_id).mkdir(parents=True, exist_ok=True)
+
+
+def test_deploy_gpu_device_defaults_to_all(monkeypatch, manager, tmp_path: Path) -> None:
+    """gpu_device 空/未配置 = --gpus all(等效 compose 的 nvidia + count: all)。"""
+
+    for gpu in (None, ""):
+        _ready_service(manager, "g-all", gpu)
+        commands = _run_deploy_capture(monkeypatch, manager, "g-all")
+        run = next(c for c in commands if c[:1] == ["run"])
+        assert ["--gpus", "all"] in _pairs(run)
+
+
+def test_deploy_gpu_device_specific_and_none(monkeypatch, manager) -> None:
+    """指定卡号 → device 列表;none → 完全不挂(纯 CPU/昇腾节点)。"""
+
+    _ready_service(manager, "g-idx", "0,1")
+    commands = _run_deploy_capture(monkeypatch, manager, "g-idx")
+    run = next(c for c in commands if c[:1] == ["run"])
+    assert ["--gpus", "device=0,1"] in _pairs(run)
+
+    _ready_service(manager, "g-none", "none")
+    commands = _run_deploy_capture(monkeypatch, manager, "g-none")
+    run = next(c for c in commands if c[:1] == ["run"])
+    assert "--gpus" not in run
+
+
+def test_create_accepts_gpu_none(manager) -> None:
+    """校验器接受 none(显式不挂 GPU)。"""
+
+    try:
+        manager.create({"service_id": "s-none", "name": "ok", "base_image": "img", "host_port": 8000, "start_cmd": "x", "gpu_device": "none"})
+    except agent.TaskError as exc:
+        assert exc.status == 501  # 无 docker 环境在能力探测处 501,但 gpu 校验已通过
+    else:
+        assert manager.services["s-none"]["spec"]["gpu_device"] == "none"
+
+
+def _pairs(command: list[str]) -> list[list[str]]:
+    return [command[i:i + 2] for i in range(len(command) - 1)]

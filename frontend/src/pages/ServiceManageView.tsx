@@ -392,7 +392,7 @@ function ServiceConfigPanel({ service, nodes }: { service: AlgorithmService; nod
           { key: "ports", label: "端口(宿主:容器)", children: `${service.port ?? "-"} : ${dc.container_port ?? "-"}` },
           { key: "start_cmd", label: "启动命令", children: dc.start_cmd || "(镜像默认 ENTRYPOINT)" },
           { key: "restart", label: "重启策略", children: dc.restart_policy || "no" },
-          { key: "gpu", label: "GPU 设备", children: dc.gpu_device || "不限制" },
+          { key: "gpu", label: "GPU 设备", children: dc.gpu_device === "none" ? "不挂 GPU" : (dc.gpu_device || "全部 GPU(--gpus all)") },
           { key: "health", label: "健康超时", children: `${dc.health_timeout_s ?? 120}s` },
           { key: "mode", label: "响应模式", children: dc.response_mode === "callback" ? "异步回调(附录N)" : "同步" },
           { key: "created", label: "创建时间", children: service.created_at ? new Date(service.created_at).toLocaleString() : "-" },
@@ -807,8 +807,13 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
                   getPopupContainer={(trigger) => trigger.parentNode as HTMLElement}
                 />
               </Form.Item>
-              <Form.Item name="gpu_device" label="GPU 设备(可空)" style={{ width: 160 }}>
-                <AntdInput placeholder="0 / 0,1 / all" />
+              <Form.Item
+                name="gpu_device"
+                label="GPU 设备"
+                style={{ width: 160 }}
+                tooltip="留空 = 挂载节点全部 NVIDIA GPU(等效 --gpus all);填 0 / 0,1 指定卡号;填 none 不挂 GPU(纯 CPU / 昇腾节点必须填 none)"
+              >
+                <AntdInput placeholder="留空=全部 GPU;0 / 0,1 / none" />
               </Form.Item>
             </Flex>
             <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginBottom: 8 }}>

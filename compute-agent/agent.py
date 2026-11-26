@@ -34,7 +34,7 @@ from urllib.parse import parse_qs
 from typing import Any, Callable
 
 AGENT_NAME = "ywa-compute-agent"
-AGENT_VERSION = "0.4.11"
+AGENT_VERSION = "0.4.12"
 DEVICE_CACHE_TTL_SECONDS = 10.0
 WORKSPACE_ROOT = Path(__file__).resolve().parent / "agent-workspace"
 # 基础权重缓存：命中则不再向中心端拉取，训练任务共享
@@ -1040,9 +1040,9 @@ class ServiceManager:
         # start_cmd 可空:空则使用镜像自带 ENTRYPOINT/CMD(如 goldwind runtime 镜像)
         gpu_device = spec.get("gpu_device")
         if gpu_device is not None:
-            gpu_device = str(gpu_device).strip() or None
-            if gpu_device and not re.fullmatch(r"(all|\d+(,\d+)*)", gpu_device):
-                raise TaskError(400, "spec.gpu_device must be 'all', a device index, or comma-separated indices")
+            gpu_device = str(gpu_device).strip().lower() or None
+            if gpu_device and not re.fullmatch(r"(all|none|\d+(,\d+)*)", gpu_device):
+                raise TaskError(400, "spec.gpu_device must be 'all', 'none', a device index, or comma-separated indices")
         restart_policy = str(spec.get("restart_policy") or "no")
         if restart_policy not in ("no", "on-failure", "always", "unless-stopped"):
             raise TaskError(400, "spec.restart_policy must be one of no/on-failure/always/unless-stopped")
@@ -1145,8 +1145,16 @@ class ServiceManager:
                 command += ["-v", "/etc/localtime:/etc/localtime:ro"]
             if Path("/usr/share/zoneinfo").exists():
                 command += ["-v", "/usr/share/zoneinfo:/usr/share/zoneinfo:ro"]
-            if spec.get("gpu_device"):
-                command += ["--gpus", f"device={spec['gpu_device']}" if spec["gpu_device"] != "all" else "all"]
+            # GPU 透传(对齐 docker-compose 的 nvidia + count/capabilities 配置):
+            # 空/未配置 → --gpus all(挂全部 NVIDIA GPU);"0"/"0,1" → 指定卡;
+            # "none" → 显式不挂(纯 CPU 或昇腾节点必须填 none,否则容器起不来)
+            gpu_device = str(spec.get("gpu_device") or "").strip().lower()
+            if gpu_device == "none":
+                pass
+            elif gpu_device and gpu_device != "all":
+                command += ["--gpus", f"device={gpu_device}"]
+            else:
+                command += ["--gpus", "all"]
             for key, value in (spec.get("env") or {}).items():
                 command += ["-e", f"{key}={value}"]
             if spec.get("start_cmd"):
