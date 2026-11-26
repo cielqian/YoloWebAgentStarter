@@ -597,6 +597,8 @@ export interface ServiceValidateResult {
   missed: number;
   false_alarms: number;
   image_accuracy: number;
+  /** 附录N 异步模式:picAnalyseRetNotify 回调原文(同步模式为 null) */
+  callback_payload: Record<string, unknown> | null;
 }
 
 // ---------------------------------------------------------------------------

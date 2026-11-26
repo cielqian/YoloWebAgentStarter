@@ -367,6 +367,8 @@ class ServiceValidateResponse(BaseModel):
     missed: int
     false_alarms: int
     image_accuracy: float
+    # 附录N 异步模式:picAnalyseRetNotify 回调原文(同步模式为 None)
+    callback_payload: dict | None = None
 
 
 class TestAnnotationResponse(BaseModel):

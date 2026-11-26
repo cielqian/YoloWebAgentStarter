@@ -382,9 +382,12 @@ def validate_service(
 
     图片分发到按次创建的临时目录(/AnalyseData/ywa_tmp_val_...),调用结束后整目录删除;
     附录N 异步服务在应答后才下载图片,延迟 2 分钟删,避免抢在容器取图之前。
+    附录N 异步模式:picAnalyse 只回 ACK,等待 picAnalyseRetNotify 回调取真实结果比对。
     """
 
-    from app.algorithm_test import service_invoke
+    import time as _time
+
+    from app.algorithm_test import callback_registry, service_invoke
 
     service = deploy_service.get_service(session, service_id)
     if service.status != "running":
@@ -392,6 +395,8 @@ def validate_service(
     test_dataset = test_datasets.get_test_dataset(session, payload.test_dataset_id)
     image = test_datasets.get_test_image_in_dataset(session, payload.test_dataset_id, payload.image_id)
     ftp_tmp_dir = service_invoke.new_ftp_tmp_dir("val")
+    waiting = False  # finally 里要用:赋值前就异常时按同步清理
+    context: dict = {}
     try:
         service_invoke.ensure_ftp_tmp_dir(settings, ftp_tmp_dir)
         service_invoke.ensure_image_on_ftp(settings, storage, image, ftp_dir=ftp_tmp_dir)
@@ -400,10 +405,29 @@ def validate_service(
         from app.algorithm_test.jsonpath import render_request
 
         url, _headers, body, skipped = render_request(service.request_config, context)
+        response_mode = str((service.deploy_config or {}).get("response_mode") or "sync")
+        # 先登记回调等待再发起调用:回调可能抢在应答返回前到达
+        waiting = response_mode == "callback"
+        if waiting:
+            callback_registry.register_validate(str(context.get("request_id") or ""), service.parse_config or {})
+        started = _time.perf_counter()
         http_status, latency_ms, response = service_invoke.call_service(service.request_config, context)
+        callback_payload = None
         if http_status >= 400:
             raise ValidationError("algorithm_service_call_failed", f"服务返回 HTTP {http_status}。")
-        detections = service_invoke.parse_detections(service.parse_config, response)
+        if waiting:
+            # picAnalyse 只应答 ACK;真实结果等 picAnalyseRetNotify 回调(进程内等待)
+            timeout_s = float((service.deploy_config or {}).get("callback_timeout_s") or 120)
+            outcome = callback_registry.wait_validate(str(context.get("request_id") or ""), timeout_s)
+            if outcome is None:
+                raise ValidationError("appendix_n_callback_timeout", f"等待 picAnalyseRetNotify 回调超时({timeout_s:.0f}s)。")
+            if outcome.get("error"):
+                raise ValidationError("appendix_n_callback_failed", str(outcome["error"]))
+            callback_payload = outcome.get("payload")
+            detections = outcome.get("detections") or []
+            latency_ms = (_time.perf_counter() - started) * 1000  # 端到端耗时:发起到回调
+        else:
+            detections = service_invoke.parse_detections(service.parse_config, response)
         annotations = list(session.scalars(select(TestAnnotation).where(TestAnnotation.test_image_id == image.id)))
         class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
         comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou)
@@ -418,9 +442,11 @@ def validate_service(
             missed=comparison["missed"],
             false_alarms=comparison["false_alarms"],
             image_accuracy=round(comparison["image_accuracy"], 4),
+            callback_payload=callback_payload,
         )
     finally:
-        if str((service.deploy_config or {}).get("response_mode") or "sync") == "callback":
+        if waiting:
+            callback_registry.discard_validate(str(context.get("request_id") or ""))
             service_invoke.delete_ftp_tmp_dir_delayed(settings, ftp_tmp_dir)
         else:
             service_invoke.delete_ftp_tmp_dir(settings, ftp_tmp_dir)
@@ -737,6 +763,9 @@ def pic_analyse_ret_notify(payload: dict, session: Session = Depends(get_session
         return {"code": 400}
     result = session.scalar(select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id))
     if result is None:
+        # 试跑校验(无任务记录)的回调:由进程内等待者接管解析
+        if callback_registry.handle_validate(request_id, payload, service_invoke.parse_appendix_n_callback):
+            return {"code": 200}
         return {"code": 400}
     record = session.get(AlgorithmTestRecord, result.record_id)
     task = session.get(AlgorithmTestTask, record.task_id) if record else None

@@ -694,3 +694,54 @@ def test_deploy_network_mode_uses_container_ip(client: TestClient, seeded, fake_
     assert result["port"] == 20012
     logs = _wait_deploy_log(client, service_id, "复用宿主机网络")
     assert "http://10.20.30.40:20012" in logs
+
+
+def test_validate_service_callback_mode(client: TestClient, seeded, tmp_path: Path, monkeypatch) -> None:
+    """附录N 回调模式试跑:登记等待 → ACK → 回调线程投递 → 平台解析比对并回带回调原文。
+
+    回归背景:此前试跑校验不为回调登记等待者,容器回调按 requestId 找不到
+    记录被拒({code:400}),回调内容在试跑里丢失。
+    """
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        session.add(AlgorithmService(
+            id="asvc-cb", name="cb-validate", algo_name="blade_crack", node_id="node-1", host="127.0.0.1", port=20012, status="running",
+            request_config={"method": "POST", "url_template": "http://127.0.0.1:1/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
+            parse_config={"root_path": "$", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy", "type_class_map": {"tx_pb": "crack"}},
+            deploy_config={"base_image": "img", "start_cmd": "x", "container_name": "c1", "container_port": 20012, "health_timeout_s": 5, "restart_policy": "no", "response_mode": "callback", "callback_timeout_s": 10, "task_type_map": {}},
+        ))
+        session.commit()
+
+    deleted: list[str] = []
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
+    monkeypatch.setattr(ftp_service_module.FtpService, "mkdir", lambda self, path: None)
+    monkeypatch.setattr(ftp_service_module.FtpService, "delete", lambda self, path: deleted.append(path) or None)
+
+    def fake_call(request_config, context, *, timeout=30.0):  # noqa: ANN001, ANN202
+        def deliver() -> None:
+            time.sleep(0.3)
+            # 模拟算法容器:按附录N 规约回调平台(此处直接打平台命名空间路由)
+            client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={
+                "requestId": context["request_id"],
+                "resultList": [{"objectId": "p1", "results": [{
+                    "type": "tx_pb", "value": "1", "code": "2000", "resImageUrl": "",
+                    "pos": [{"areas": [{"x": 10, "y": 10}, {"x": 50, "y": 50}]}],
+                    "conf": 0.9123, "desc": "缺陷",
+                }]}],
+            })
+        threading.Thread(target=deliver, daemon=True).start()
+        return 200, 12.0, {"code": 200}
+
+    monkeypatch.setattr(service_invoke, "call_service", fake_call)
+
+    response = client.post("/api/algorithm-test/services/asvc-cb/validate", json={"test_dataset_id": "tds1", "image_id": "timg1"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    # 回调解析出 crack(tx_pb 映射),IoU 0.64 ≥ 0.5 命中唯一预期
+    assert body["matched"] == 1 and body["missed"] == 0 and body["false_alarms"] == 0
+    assert body["detections"][0]["label"] == "crack"
+    assert body["detections"][0]["score"] == 0.9123
+    assert body["callback_payload"] and body["callback_payload"]["requestId"]
+    # 回调模式:延迟删除临时目录(2 分钟后),不影响断言
