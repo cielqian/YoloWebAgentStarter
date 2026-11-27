@@ -100,3 +100,45 @@ def test_compare_with_expected_full_matrix() -> None:
 def test_compare_with_expected_empty() -> None:
     result = compare_with_expected([], [], {})
     assert result == {"matched": 0, "missed": 0, "false_alarms": 0, "image_accuracy": 1.0}
+
+
+def test_compare_with_expected_accepts_class_id_label() -> None:
+    """预测 label 是类别 id:比对前归一成名称,与标注正确匹配(兼容 id 与名称两种口径)。"""
+
+    from types import SimpleNamespace
+
+    from app.algorithm_test.metrics import resolve_prediction_label
+
+    annotations = [_Annotation("tcls-1", 10, 10, 50, 50)]
+    detections = [
+        {"label": "tcls-1", "score": 0.9, "bbox": [12, 12, 48, 48]},   # id 命中 → 归一成「裂缝」→ TP
+        {"label": "裂缝", "score": 0.8, "bbox": [600, 600, 30, 30]},   # 名称原样保留 → 无 GT → FP
+    ]
+    class_names = {"tcls-1": "裂缝"}
+    result = compare_with_expected(detections, annotations, class_names)
+    assert result["matched"] == 1
+    assert result["false_alarms"] == 1
+
+    # 归一函数本身:名称原样 / id 翻译 / 未知原样
+    assert resolve_prediction_label("裂缝", class_names) == "裂缝"
+    assert resolve_prediction_label("tcls-1", class_names) == "裂缝"
+    assert resolve_prediction_label("other", class_names) == "other"
+
+
+def test_metric_image_resolves_class_id_label() -> None:
+    """批量口径同样兼容:predictions 里 label=id → 按类别名进指标引擎。"""
+
+    from types import SimpleNamespace
+
+    from app.algorithm_test.task_runner import _metric_image
+
+    image = SimpleNamespace(id="timg-1", file_name="a.jpg")
+    annotation = SimpleNamespace(test_class_id="tcls-1", x=10, y=10, width=40, height=40, polygon=None, difficult=False)
+    result = _metric_image(
+        image,
+        [{"label": "tcls-1", "score": 0.9, "bbox": [10, 10, 40, 40]}, {"label": "裂缝", "score": 0.5, "bbox": [0, 0, 5, 5]}],
+        [annotation],
+        {"tcls-1": "裂缝"},
+    )
+    assert [d.label for d in result.detections] == ["裂缝", "裂缝"]
+    assert [g.label for g in result.ground_truth] == ["裂缝"]

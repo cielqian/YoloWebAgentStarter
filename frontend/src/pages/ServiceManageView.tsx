@@ -918,7 +918,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
                 <Form.Item
                   name="type_class_map"
                   label="类别映射(每行 type=类别名)"
-                  tooltip="附录N 结果的 type 字段常为编码(如 2001),测试比对前按此映射转为测试数据集的类别名;未映射的 type 用原文参与比对。"
+                  tooltip="附录N 结果的 type 字段常为编码(如 2001),测试比对前按此映射转为测试数据集的类别;右值填类别名或类别ID 都能匹配(算法输出的 label 同理)。未映射的 type 用原文参与比对。"
                   extra="类别权威来源是测试数据集的标注,这里只负责把服务报文里的 type 翻译成与标注一致的类别名。"
                 >
                   <AntdInput.TextArea rows={3} placeholder={"2001=裂缝\n2002=锈蚀"} />

@@ -299,8 +299,10 @@ def test_record_images_metrics_csv(client: TestClient, monkeypatch) -> None:
     assert "text/csv" in response.headers["content-type"]
     rows = list(_csv.reader(_io.StringIO(response.text.lstrip("﻿"))))
     assert rows[0][:4] == ["file_name", "image_id", "gt_count", "pred_count"]
-    assert len(rows) == 2  # 表头 + 1 张图
-    # 预测(判别-破损)与标注同类别同位置:tp=1, fp=0, fn=0, 整图准确
-    assert rows[1][2:] == ["1", "1", "1", "0", "0", "1", "1.0", "1.0"]
+    assert len(rows) == 3  # 表头 + 2 张图(seed 建了 timg0/timg1)
+    # timg0:预测(判别-破损)与标注同类别同位置 → tp=1, fp=0, fn=0, 整图准确
+    assert rows[1][1] == "timg0" and rows[1][2:] == ["1", "1", "1", "0", "0", "1", "1.0", "1.0"]
+    # timg1:无标注,1 条预测 → fp=1
+    assert rows[2][1] == "timg1" and rows[2][2:] == ["0", "1", "0", "1", "0", "0", "0.0", ""]
     # 404:不存在的记录
     assert client.get("/api/algorithm-test/records/no-such/images-metrics.csv").status_code == 404

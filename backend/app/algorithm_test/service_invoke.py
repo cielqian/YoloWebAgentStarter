@@ -219,8 +219,14 @@ def compare_with_expected(
     *,
     iou_threshold: float = 0.5,
 ) -> dict[str, int]:
-    """单图比对:预测按分数降序与同类预期做贪心 IoU 匹配。class_names: class_id → name。"""
+    """单图比对:预测按分数降序与同类预期做贪心 IoU 匹配。class_names: class_id → name。
 
+    预测 label 兼容类别 id 与名称(命中 id 先归一成名称再比对)。
+    """
+
+    from app.algorithm_test.metrics import resolve_prediction_label
+
+    detections = [{**item, "label": resolve_prediction_label(str(item.get("label") or ""), class_names)} for item in detections]
     ordered = sorted(detections, key=lambda item: item.get("score") or 0.0, reverse=True)
     unmatched_gt = {index for index, _ in enumerate(annotations)}
     matched = 0

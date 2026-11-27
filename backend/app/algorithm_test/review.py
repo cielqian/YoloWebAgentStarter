@@ -15,7 +15,7 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.algorithm_test.metrics import DetectionInput, GroundTruthInput, ImageInput, compute_metrics, latency_percentiles
+from app.algorithm_test.metrics import DetectionInput, GroundTruthInput, ImageInput, compute_metrics, latency_percentiles, resolve_prediction_label
 from app.core.errors import NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.models import (
@@ -148,7 +148,7 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
                 file_name=image.file_name,
                 detections=[
                     DetectionInput(
-                        label=str(item.get("label") or ""),
+                        label=resolve_prediction_label(str(item.get("label") or ""), class_labels),
                         score=float(item.get("score") or 0.0),
                         bbox=tuple(item["bbox"]) if item.get("bbox") else None,  # type: ignore[arg-type]
                         polygon=tuple((point[0], point[1]) for point in item["polygon"]) if item.get("polygon") else None,  # type: ignore[arg-type]

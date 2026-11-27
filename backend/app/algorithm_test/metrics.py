@@ -18,6 +18,17 @@ from typing import Any, Iterable
 IOU_STEPS = [round(0.5 + 0.05 * index, 2) for index in range(10)]
 
 
+def resolve_prediction_label(label: str, class_labels: dict[str, str]) -> str:
+    """预测 label 兼容类别 id 与名称:与某类别名称一致则原样,命中类别 id 翻译成名称,其余原样。
+
+    比对以类别【名称】为纽带;算法侧(或 type_class_map 右值)输出 id 也能正确匹配。
+    """
+
+    if label in set(class_labels.values()):
+        return label
+    return class_labels.get(label, label)
+
+
 @dataclass(frozen=True)
 class DetectionInput:
     label: str
