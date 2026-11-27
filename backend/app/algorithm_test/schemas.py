@@ -219,6 +219,8 @@ class ServiceParseConfig(BaseModel):
     polygon_path: str | None = None
     # 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文)
     type_class_map: dict[str, str] = Field(default_factory=dict)
+    # 服务返回样例:仅作为解析对象树的编辑辅助存档,不参与实际解析
+    sample_response: str | None = Field(default=None, max_length=20000)
 
 
 class ServiceDeployConfig(BaseModel):

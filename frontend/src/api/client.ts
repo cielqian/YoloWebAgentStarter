@@ -479,7 +479,7 @@ export const api = {
     algo_name?: string;
     node_id?: string;
     request_config?: { method?: string; url_template: string; headers?: Record<string, string>; body_template?: Record<string, unknown> | null };
-    parse_config?: { root_path?: string; label_path?: string; score_path?: string; bbox_path?: string; bbox_format?: string; polygon_path?: string | null; type_class_map?: Record<string, string> };
+    parse_config?: { root_path?: string; label_path?: string; score_path?: string; bbox_path?: string; bbox_format?: string; polygon_path?: string | null; type_class_map?: Record<string, string>; sample_response?: string | null };
     deploy_config?: {
       base_image?: string;
       container_name?: string;

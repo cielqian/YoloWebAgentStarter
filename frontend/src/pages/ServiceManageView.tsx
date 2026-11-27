@@ -48,6 +48,9 @@ const REQUIRED_KEYS: Array<[keyof WizardValues & string, string]> = [
   ["base_image", "基础镜像"],
 ];
 
+/** 服务返回样例默认值(仅解析对象树的编辑辅助,随服务保存,下次编辑回填)。 */
+const DEFAULT_SAMPLE_RESPONSE = '{"detections": [{"label": "crack", "score": 0.92, "bbox": [96, 110, 220, 150]}]}';
+
 const STATUS_TAGS: Record<string, { color: string; label: string }> = {
   creating: { color: "processing", label: "创建中" },
   starting: { color: "processing", label: "启动中" },
@@ -433,7 +436,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
   const [form] = Form.useForm<WizardValues>();
   const [precheck, setPrecheck] = useState<ServicePrecheckResult | null>(null);
   const [precheckBusy, setPrecheckBusy] = useState(false);
-  const [sampleResponse, setSampleResponse] = useState('{"detections": [{"label": "crack", "score": 0.92, "bbox": [96, 110, 220, 150]}]}');
+  const [sampleResponse, setSampleResponse] = useState(DEFAULT_SAMPLE_RESPONSE);
   const [parsedPreview, setParsedPreview] = useState<string>("");
   const [nodeImages, setNodeImages] = useState<Array<{ name: string; id: string; size: string }>>([]);
   const [imagesLoading, setImagesLoading] = useState(false);
@@ -449,6 +452,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
       setParsedPreview("");
       setTreeData(null);
       setPickedPath("");
+      setSampleResponse(DEFAULT_SAMPLE_RESPONSE);
       lastUrlDefault.current = URL_TEMPLATE_DEFAULT;
       form.resetFields();
       return;
@@ -483,6 +487,8 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
         type_class_map: Object.entries(pc.type_class_map ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
         env_template: Object.entries(dc.env ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
       });
+      // 服务返回样例随服务保存:编辑时回填(没存过用默认样例)
+      setSampleResponse(String(pc.sample_response ?? "") || DEFAULT_SAMPLE_RESPONSE);
       lastUrlDefault.current = String(rc.url_template || URL_TEMPLATE_DEFAULT);
       if (editing.node_id) {
         setNodeImages([]);
@@ -642,6 +648,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
             bbox_path: values.bbox_path || "bbox",
             bbox_format: values.bbox_format ?? "xyxy",
             type_class_map: typeClassMap,
+            sample_response: sampleResponse || null,
           },
           deploy_config: deployConfig,
         });
@@ -660,6 +667,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
           bbox_path: values.bbox_path || "bbox",
           bbox_format: values.bbox_format ?? "xyxy",
           type_class_map: typeClassMap,
+          sample_response: sampleResponse || null,
         },
         deploy_config: deployConfig,
       });

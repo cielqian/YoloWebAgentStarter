@@ -240,7 +240,7 @@ def _create_running_service(client: TestClient, fake_agent: dict, node_id: str, 
         "algo_name": "blade_crack",
         "node_id": node_id,
         "request_config": {"method": "POST", "url_template": "http://{{host}}:{{port}}/picAnalyse", "headers": {}, "body_template": {"requestId": "{{request_id}}"}},
-        "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy"},
+        "parse_config": {"root_path": "$.detections[*]", "label_path": "label", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy", "sample_response": '{"detections": []}'},
         "deploy_config": {"base_image": "pytorch:2.3.1", "container_port": 8000, "host_port": port, "start_cmd": "uvicorn app:app --port 8000", "health_timeout_s": 5},
     })
     assert response.status_code == 201, response.text
@@ -274,6 +274,8 @@ def test_update_service_config_only_takes_effect_without_redeploy(client: TestCl
     assert partial.status_code == 200
     assert partial.json()["parse_config"]["root_path"] == "$.results[*]"
     assert partial.json()["parse_config"]["label_path"] == "label"
+    # 服务返回样例随 parse_config 持久化,局部更新不丢
+    assert partial.json()["parse_config"]["sample_response"] == '{"detections": []}'
 
     # 同名服务不存在时才允许改名;再改回原名不与自己冲突
     conflict = client.patch(f"/api/algorithm-test/services/{service_id}", json={"name": "crack-detect-v4"})

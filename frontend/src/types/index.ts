@@ -527,6 +527,8 @@ export interface ServiceParseConfig {
   polygon_path?: string | null;
   /** 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文)。 */
   type_class_map?: Record<string, string>;
+  /** 服务返回样例:解析对象树的编辑辅助存档,不参与实际解析。 */
+  sample_response?: string | null;
 }
 
 export interface ServiceDeployConfig {
