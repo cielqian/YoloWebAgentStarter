@@ -430,7 +430,10 @@ def validate_service(
             detections = service_invoke.parse_detections(service.parse_config, response)
         annotations = list(session.scalars(select(TestAnnotation).where(TestAnnotation.test_image_id == image.id)))
         class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
-        comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou)
+        from app.algorithm_test.metrics import build_label_groups
+
+        label_groups = build_label_groups((service.parse_config or {}).get("type_class_map") or {}, class_names)
+        comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou, label_groups=label_groups)
         return ServiceValidateResponse(
             request_url=url,
             request_body=body,

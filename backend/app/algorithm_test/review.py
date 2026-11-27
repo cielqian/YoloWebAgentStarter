@@ -15,7 +15,16 @@ from __future__ import annotations
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.algorithm_test.metrics import DetectionInput, GroundTruthInput, ImageInput, compute_metrics, latency_percentiles, resolve_prediction_label
+from app.algorithm_test.metrics import (
+    DetectionInput,
+    GroundTruthInput,
+    ImageInput,
+    build_label_groups,
+    canonical_label,
+    compute_metrics,
+    latency_percentiles,
+    resolve_prediction_label,
+)
 from app.core.errors import NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.models import (
@@ -123,6 +132,10 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
         marks_by_result.setdefault(mark.image_result_id, []).append(mark)
 
     class_labels = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == dataset.id))}
+    # 与任务口径一致:类别映射多值右值(1=class_0,class_1)→ 等价组,双侧归一后重算
+    task = session.get(AlgorithmTestTask, record.task_id)
+    type_class_map = ((task.snapshot or {}).get("parse_config") or {}).get("type_class_map") or {} if task else {}
+    label_groups = build_label_groups(type_class_map, class_labels)
     annotations_by_image: dict[str, list[TestAnnotation]] = {}
     for annotation in session.scalars(
         select(TestAnnotation).where(TestAnnotation.test_dataset_id == dataset.id).order_by(TestAnnotation.test_image_id, TestAnnotation.sort_order, TestAnnotation.created_at)
@@ -148,7 +161,7 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
                 file_name=image.file_name,
                 detections=[
                     DetectionInput(
-                        label=resolve_prediction_label(str(item.get("label") or ""), class_labels),
+                        label=resolve_prediction_label(str(item.get("label") or ""), class_labels, label_groups),
                         score=float(item.get("score") or 0.0),
                         bbox=tuple(item["bbox"]) if item.get("bbox") else None,  # type: ignore[arg-type]
                         polygon=tuple((point[0], point[1]) for point in item["polygon"]) if item.get("polygon") else None,  # type: ignore[arg-type]
@@ -157,7 +170,7 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
                 ],
                 ground_truth=[
                     GroundTruthInput(
-                        label=class_labels.get(annotation.test_class_id, ""),
+                        label=canonical_label(class_labels.get(annotation.test_class_id, ""), label_groups),
                         bbox=(float(annotation.x), float(annotation.y), float(annotation.width or 0), float(annotation.height or 0)) if annotation.x is not None else None,
                         polygon=tuple((point[0], point[1]) for point in annotation.polygon) if annotation.polygon else None,  # type: ignore[arg-type]
                         difficult=bool(annotation.difficult),

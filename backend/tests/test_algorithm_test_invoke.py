@@ -142,3 +142,71 @@ def test_metric_image_resolves_class_id_label() -> None:
     )
     assert [d.label for d in result.detections] == ["裂缝", "裂缝"]
     assert [g.label for g in result.ground_truth] == ["裂缝"]
+
+
+def test_resolve_prediction_label_multi_value_and_groups() -> None:
+    """类别映射多值右值:逐段 id→名称归一后映射到等价组代表名;条目间取传递闭包。"""
+
+    from app.algorithm_test.metrics import build_label_groups, resolve_prediction_label
+
+    class_names = {"1": "class_0", "2": "class_1", "3": "other"}
+    groups = build_label_groups({"tx": "class_0,class_1"}, class_names)
+
+    # 多值 label 逐段归一(id→名称)再映射到组代表名
+    assert resolve_prediction_label("1,2", class_names, groups) == "class_0,class_1"
+    # 单值命中组 → 组代表名;组外原样
+    assert resolve_prediction_label("class_0", class_names, groups) == "class_0,class_1"
+    assert resolve_prediction_label("other", class_names, groups) == "other"
+    # 右值里的 id 也先归一成名称再分组
+    assert build_label_groups({"tx": "1,2"}, class_names) == {"class_0": "class_0,class_1", "class_1": "class_0,class_1"}
+    # 传递闭包:1=a,b + 2=b,c → {a,b,c};单值条目不构成组
+    assert build_label_groups({"x": "a,b", "y": "b,c"}, {}) == {"a": "a,b,c", "b": "a,b,c", "c": "a,b,c"}
+    assert build_label_groups({"x": "a"}, {}) == {}
+
+
+def test_compare_with_expected_multi_class_mapping() -> None:
+    """试跑比对:1=class_0,class_1 等价组内,预测与任意成员 GT 都算命中。"""
+
+    from app.algorithm_test.metrics import build_label_groups
+
+    annotations = [
+        _Annotation("tcls-a", 10, 10, 50, 50),
+        _Annotation("tcls-b", 200, 200, 50, 50),
+        _Annotation("tcls-c", 400, 400, 50, 50),
+    ]
+    detections = [
+        {"label": "class_0,class_1", "score": 0.9, "bbox": [12, 12, 48, 48]},   # 组内 → 命中 tcls-a
+        {"label": "class_0,class_1", "score": 0.8, "bbox": [202, 202, 48, 48]},  # 组内 → 命中 tcls-b
+    ]
+    class_names = {"tcls-a": "class_0", "tcls-b": "class_1", "tcls-c": "other"}
+    groups = build_label_groups({"tx": "class_0,class_1"}, class_names)
+    result = compare_with_expected(detections, annotations, class_names, label_groups=groups)
+    assert result["matched"] == 2
+    assert result["missed"] == 1
+    assert result["false_alarms"] == 0
+
+
+def test_metric_image_applies_label_groups() -> None:
+    """批量口径:预测多值 label 与 GT 标注双侧归一到组代表名。"""
+
+    from types import SimpleNamespace
+
+    from app.algorithm_test.metrics import build_label_groups
+    from app.algorithm_test.task_runner import _metric_image
+
+    image = SimpleNamespace(id="timg-1", file_name="a.jpg")
+    annotations = [
+        SimpleNamespace(test_class_id="tcls-a", x=10, y=10, width=40, height=40, polygon=None, difficult=False),
+        SimpleNamespace(test_class_id="tcls-c", x=100, y=100, width=40, height=40, polygon=None, difficult=False),
+    ]
+    class_labels = {"tcls-a": "class_0", "tcls-b": "class_1", "tcls-c": "other"}
+    groups = build_label_groups({"tx": "class_0,class_1"}, class_labels)
+    result = _metric_image(
+        image,
+        [{"label": "class_0,class_1", "score": 0.9, "bbox": [10, 10, 40, 40]}],
+        annotations,
+        class_labels,
+        groups,
+    )
+    assert [d.label for d in result.detections] == ["class_0,class_1"]
+    assert [g.label for g in result.ground_truth] == ["class_0,class_1", "other"]

@@ -18,7 +18,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.algorithm_test import deploy_service, service_invoke
-from app.algorithm_test.metrics import DetectionInput, GroundTruthInput, ImageInput, compute_metrics, latency_percentiles, resolve_prediction_label
+from app.algorithm_test.metrics import (
+    DetectionInput,
+    GroundTruthInput,
+    ImageInput,
+    build_label_groups,
+    canonical_label,
+    compute_metrics,
+    latency_percentiles,
+    resolve_prediction_label,
+)
 from app.core.config import Settings
 from app.core.ids import new_id
 from app.core.models import (
@@ -471,13 +480,16 @@ def _load_metric_images(factory: sessionmaker[Session], record_id: str) -> tuple
         task = session.get(AlgorithmTestTask, record.task_id)
         dataset = session.get(TestDataset, record.test_dataset_id)
         class_labels = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == dataset.id))}
+        # 类别映射的多值右值(1=class_0,class_1)→ 等价组:预测与标注双侧归一后再比对
+        type_class_map = ((task.snapshot or {}).get("parse_config") or {}).get("type_class_map") or {} if task else {}
+        label_groups = build_label_groups(type_class_map, class_labels)
         annotations_by_image: dict[str, list[TestAnnotation]] = {}
         for annotation in session.scalars(select(TestAnnotation).where(TestAnnotation.test_dataset_id == dataset.id)):
             annotations_by_image.setdefault(annotation.test_image_id, []).append(annotation)
         metric_images: list[ImageInput] = []
         for result in session.scalars(select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id, AlgorithmTestImageResult.status == "ok")):
             image = session.get(TestImage, result.test_image_id)
-            metric_images.append(_metric_image(image, result.predictions or [], annotations_by_image.get(result.test_image_id, []), class_labels))
+            metric_images.append(_metric_image(image, result.predictions or [], annotations_by_image.get(result.test_image_id, []), class_labels, label_groups))
         params = (task.params or {}) if task else {}
         return metric_images, params
 
@@ -499,10 +511,10 @@ def _compute_record_metrics(factory: sessionmaker[Session], record_id: str, late
         session.commit()
 
 
-def _metric_image(image: TestImage, predictions: list[dict], annotations: list[TestAnnotation], class_labels: dict[str, str]) -> ImageInput:
+def _metric_image(image: TestImage, predictions: list[dict], annotations: list[TestAnnotation], class_labels: dict[str, str], label_groups: dict[str, str] | None = None) -> ImageInput:
     detections = [
         DetectionInput(
-            label=resolve_prediction_label(str(item.get("label") or ""), class_labels),
+            label=resolve_prediction_label(str(item.get("label") or ""), class_labels, label_groups),
             score=float(item.get("score") or 0.0),
             bbox=tuple(item["bbox"]) if item.get("bbox") else None,  # type: ignore[arg-type]
             polygon=tuple((point[0], point[1]) for point in item["polygon"]) if item.get("polygon") else None,  # type: ignore[arg-type]
@@ -511,7 +523,7 @@ def _metric_image(image: TestImage, predictions: list[dict], annotations: list[T
     ]
     ground_truth = [
         GroundTruthInput(
-            label=class_labels.get(annotation.test_class_id, ""),
+            label=canonical_label(class_labels.get(annotation.test_class_id, ""), label_groups),
             bbox=(float(annotation.x), float(annotation.y), float(annotation.width or 0), float(annotation.height or 0)) if annotation.x is not None else None,
             polygon=tuple((point[0], point[1]) for point in annotation.polygon) if annotation.polygon else None,  # type: ignore[arg-type]
             difficult=bool(annotation.difficult),

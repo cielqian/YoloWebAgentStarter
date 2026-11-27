@@ -18,15 +18,74 @@ from typing import Any, Iterable
 IOU_STEPS = [round(0.5 + 0.05 * index, 2) for index in range(10)]
 
 
-def resolve_prediction_label(label: str, class_labels: dict[str, str]) -> str:
+def _split_label_value(value: str) -> list[str]:
+    """多值类别(逗号分隔,兼容中文逗号)→ 去空白后的非空段列表。"""
+
+    return [part.strip() for part in str(value).replace("，", ",").split(",") if part.strip()]
+
+
+def build_label_groups(type_class_map: dict[str, str], class_labels: dict[str, str]) -> dict[str, str]:
+    """type_class_map 的多值右值 → 类别等价组(成员名 → 组代表名)。
+
+    右值可逗号分隔多个类别名(如 1=class_0,class_1):算法的一个 type 覆盖数据集的
+    多个类别时,这些类别在比对中视为一组(预测与标注都归一到组代表名再匹配,组是
+    可评估的最小单位——算法区分不了的类别无法单独评估);条目间有交集时取传递
+    闭包(1=a,b + 2=b,c → {a,b,c})。右值里的类别 id 先按 class_labels 归一成名称。
+    单值条目不构成组;返回空映射时不影响任何比对。
+    """
+
+    parent: dict[str, str] = {}
+
+    def find(name: str) -> str:
+        while parent[name] != name:
+            parent[name] = parent[parent[name]]
+            name = parent[name]
+        return name
+
+    for raw_value in (type_class_map or {}).values():
+        names = [part if part in set(class_labels.values()) else class_labels.get(part, part) for part in _split_label_value(str(raw_value))]
+        for name in names:
+            parent.setdefault(name, name)
+        for other in names[1:]:
+            parent[find(names[0])] = find(other)
+
+    groups: dict[str, str] = {}
+    roots_seen: set[str] = set()
+    for member in parent:
+        root = find(member)
+        if root in roots_seen:
+            continue
+        roots_seen.add(root)
+        members = sorted(name for name in parent if find(name) == root)
+        if len(members) < 2:
+            continue  # 单值条目(或闭环后仍单成员)不构成组
+        representative = ",".join(members)
+        for name in members:
+            groups[name] = representative
+    return groups
+
+
+def canonical_label(name: str, label_groups: dict[str, str] | None) -> str:
+    """标注类别名 → 等价组代表名(不在任何组则原样);GT 侧与预测侧归一到同一口径。"""
+
+    return (label_groups or {}).get(name, name)
+
+
+def resolve_prediction_label(label: str, class_labels: dict[str, str], label_groups: dict[str, str] | None = None) -> str:
     """预测 label 兼容类别 id 与名称:与某类别名称一致则原样,命中类别 id 翻译成名称,其余原样。
 
     比对以类别【名称】为纽带;算法侧(或 type_class_map 右值)输出 id 也能正确匹配。
+    label 可以是逗号分隔的多值(type_class_map 右值 1=class_0,class_1):逐段做 id→名称
+    归一后映射到等价组代表名,去重后按原顺序拼回。
     """
 
-    if label in set(class_labels.values()):
-        return label
-    return class_labels.get(label, label)
+    resolved_names: list[str] = []
+    for part in _split_label_value(label):
+        resolved = part if part in set(class_labels.values()) else class_labels.get(part, part)
+        resolved = canonical_label(resolved, label_groups)
+        if resolved not in resolved_names:
+            resolved_names.append(resolved)
+    return ",".join(resolved_names)
 
 
 @dataclass(frozen=True)

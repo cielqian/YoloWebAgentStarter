@@ -217,7 +217,8 @@ class ServiceParseConfig(BaseModel):
     bbox_path: str = "bbox"
     bbox_format: Literal["xyxy", "xywh_topleft", "xywh_center"] = "xyxy"
     polygon_path: str | None = None
-    # 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文)
+    # 附录N 回调模式:结果 type → 预期类别名 的映射(未映射则用 type 原文);
+    # 右值可逗号分隔多个类别名(1=class_0,class_1),比对时这些类别视为等价组
     type_class_map: dict[str, str] = Field(default_factory=dict)
     # 服务返回样例:仅作为解析对象树的编辑辅助存档,不参与实际解析
     sample_response: str | None = Field(default=None, max_length=20000)

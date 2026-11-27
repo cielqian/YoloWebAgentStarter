@@ -218,15 +218,17 @@ def compare_with_expected(
     class_names: dict[str, str],
     *,
     iou_threshold: float = 0.5,
+    label_groups: dict[str, str] | None = None,
 ) -> dict[str, int]:
     """单图比对:预测按分数降序与同类预期做贪心 IoU 匹配。class_names: class_id → name。
 
-    预测 label 兼容类别 id 与名称(命中 id 先归一成名称再比对)。
+    预测 label 兼容类别 id 与名称(命中 id 先归一成名称再比对);label_groups 为
+    类别映射多值右值(1=class_0,class_1)构建的等价组,预测与标注双侧归一后比对。
     """
 
-    from app.algorithm_test.metrics import resolve_prediction_label
+    from app.algorithm_test.metrics import canonical_label, resolve_prediction_label
 
-    detections = [{**item, "label": resolve_prediction_label(str(item.get("label") or ""), class_names)} for item in detections]
+    detections = [{**item, "label": resolve_prediction_label(str(item.get("label") or ""), class_names, label_groups)} for item in detections]
     ordered = sorted(detections, key=lambda item: item.get("score") or 0.0, reverse=True)
     unmatched_gt = {index for index, _ in enumerate(annotations)}
     matched = 0
@@ -239,7 +241,7 @@ def compare_with_expected(
         best_index, best_iou = None, 0.0
         for index in unmatched_gt:
             annotation = annotations[index]
-            if class_names.get(annotation.test_class_id, "") != detection.get("label"):
+            if canonical_label(class_names.get(annotation.test_class_id, ""), label_groups) != detection.get("label"):
                 continue
             gt_bbox = _annotation_bbox(annotation)
             if not gt_bbox:

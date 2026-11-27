@@ -306,3 +306,11 @@ def test_record_images_metrics_csv(client: TestClient, monkeypatch) -> None:
     assert rows[2][1] == "timg1" and rows[2][2:] == ["0", "1", "0", "1", "0", "0", "0.0", ""]
     # 404:不存在的记录
     assert client.get("/api/algorithm-test/records/no-such/images-metrics.csv").status_code == 404
+
+
+def test_parse_appendix_n_callback_multi_class_map() -> None:
+    """类别映射多值右值(1=class_0,class_1):解析阶段存原文,比对前再归一到等价组。"""
+
+    payload = dict(CALLBACK_BODY)
+    detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"tx_pb": "判别-破损,判别-污损"}})
+    assert detections[0]["label"] == "判别-破损,判别-污损"

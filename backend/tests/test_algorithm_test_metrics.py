@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from app.algorithm_test.metrics import (
+    BACKGROUND,
     DetectionInput,
     GroundTruthInput,
     ImageInput,
@@ -157,6 +158,27 @@ class TestDetectionMetrics:
         assert by_name["a"]["map50"] == pytest.approx(1.0)
         assert by_name["b"]["map50"] == 0.0
         assert by_name["b"]["support"] == 1
+
+    def test_group_representative_label(self) -> None:
+        """类别等价组:归一后的组代表名(逗号串)按一个类别出数——组是可评估的最小单位。
+
+        上游 _metric_image/compare_with_expected 已把预测与标注双侧归一到代表名
+        (见 test_algorithm_test_invoke 的多值映射用例),引擎按普通不透明字符串匹配。
+        """
+
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("class_0,class_1", 0.9, (0, 0, 10, 10)), det("class_0,class_1", 0.8, (50, 50, 10, 10))],
+            ground_truth=[gt("class_0,class_1", (0, 0, 10, 10)), gt("class_0,class_1", (50, 50, 10, 10))],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.25, iou=0.5)
+        assert metrics["overall"]["precision"] == 1.0
+        assert metrics["overall"]["recall"] == 1.0
+        # 分类别/混淆矩阵按合并后的组出一行(不再拆 class_0、class_1)
+        assert [row["class"] for row in metrics["per_class"]] == ["class_0,class_1"]
+        assert metrics["per_class"][0]["support"] == 2
+        assert metrics["confusion"]["classes"] == ["class_0,class_1", BACKGROUND]
+        assert metrics["confusion"]["matrix"][0][0] == 2
 
 
 class TestClassifyMetrics:
