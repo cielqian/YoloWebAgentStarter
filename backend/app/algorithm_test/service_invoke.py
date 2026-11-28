@@ -329,9 +329,11 @@ def _callback_rows(body: dict, config: dict) -> list[tuple[dict, str]]:
     raise ValidationError("appendix_n_callback_shape", "回调缺少 resultList/resultsList 数组,且列表根 JSONPath 未选中结果数组。")
 
 
-def _callback_label(result: dict, config: dict, type_class_map: dict) -> str:
+def _callback_label(result: dict, config: dict, type_class_map: dict) -> tuple[str, bool]:
     """类别:label_path 在回调体结果行上命中优先,经 type_class_map 翻译成类别名。
 
+    返回 (label, mapped):mapped = 标签来自显式映射命中——命中的编码是用户
+    声明的有效结论(整图判别),无定位也保留供 classify 口径评估。
     label_path 未配置或未命中时按协议链兜底:type → value → type 原文
     (判别类算法 type 固定、判别编码常在 value,两种配法都支持)。
     """
@@ -345,8 +347,13 @@ def _callback_label(result: dict, config: dict, type_class_map: dict) -> str:
     if not extracted:
         raw_type = str(result.get("type") or "")
         raw_value = str(result.get("value") or "")
-        return str(type_class_map.get(raw_type) or type_class_map.get(raw_value) or raw_type)
-    return str(type_class_map.get(extracted) or extracted)
+        for key in (raw_type, raw_value):
+            if type_class_map.get(key):
+                return str(type_class_map[key]), True
+        return raw_type, False
+    if type_class_map.get(extracted):
+        return str(type_class_map[extracted]), True
+    return extracted, False
 
 
 def _callback_score(result: dict, config: dict) -> float:
@@ -400,8 +407,8 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
     JSONPath 绑定(列表根/类别/分数/框)优先作用于回调体,未配置或未命中的
     字段按附录N 协议解析(resultList|resultsList → results → type/value/conf/pos,
     类别经 type_class_map 翻译)。code 非 2000 的条目抛出携带码的
-    ValidationError(由回调路由落 call_failed);无定位且无置信度的结果行
-    (判别类算法的「无目标」回执)不产出预测。
+    ValidationError(由回调路由落 call_failed);未映射且无定位无置信度的结果行
+    (判别类算法的「无目标」回执)不产出预测,映射命中的整图结论保留。
     """
 
     config = parse_config or {}
@@ -418,12 +425,13 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
                 "appendix_n_result_error",
                 f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
             )
-        label = _callback_label(result, config, type_class_map)
+        label, mapped = _callback_label(result, config, type_class_map)
         score = _callback_score(result, config)
         bbox, polygon = _callback_shapes(result, config)
-        if bbox is None and polygon is None and score <= 0.0:
-            # 无定位且无置信度:判别类算法的「无目标」回执(value=0)不是一条预测,
-            # 保留会以 score=0 的 FP 身份压垮 P-R 曲线/mAP 分母
+        if not mapped and bbox is None and polygon is None and score <= 0.0:
+            # 未映射 + 无定位 + 无置信度:判别类算法的「无目标」回执(value=0)不是
+            # 一条预测,保留会以 score=0 的 FP 身份压垮 P-R 曲线/mAP 分母。
+            # 映射命中的整图结论保留(无定位也算数,配 classify 数据集评估)
             continue
         detections.append({
             "label": label,

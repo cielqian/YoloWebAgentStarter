@@ -423,3 +423,24 @@ def test_parse_appendix_n_callback_root_path_body_falls_back_to_protocol() -> No
     assert detections[0]["label"] == "判别-破损"
     assert detections[0]["bbox"] == [10, 10, 40, 40]
     assert detections[0]["object_id"] == "p1"
+
+
+def test_parse_appendix_n_callback_keeps_mapped_verdict_rows() -> None:
+    """映射命中的无定位回执保留:整图判别结论(编码经映射翻译),供 classify
+    数据集按 top1 准确率评估;未映射的仍按「无目标」回执跳过。"""
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{
+            "objectId": "p1",
+            "results": [
+                {"type": "hzyw", "value": "0", "code": "2000", "conf": 0.0, "pos": []},  # 映射命中 → 保留
+                {"type": "hzyw", "value": "9", "code": "2000", "conf": 0.0, "pos": []},  # 未映射 → 跳过
+            ],
+        }],
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"0": "class_1"}})
+    assert len(detections) == 1
+    assert detections[0]["label"] == "class_1"
+    assert detections[0]["bbox"] is None
+    assert detections[0]["score"] == 0.0

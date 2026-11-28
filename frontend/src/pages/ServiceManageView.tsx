@@ -926,7 +926,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
                 <Form.Item
                   name="type_class_map"
                   label="类别映射(每行 编码=类别名)"
-                  tooltip="附录N 结果的编码字段(type,未命中时按 value 兜底)测试比对前按此映射转为测试数据集的类别;右值填类别名或类别ID 都能匹配(算法输出的 label 同理)。未映射的用 type 原文参与比对。一个编码对应数据集多个类别时右值可逗号分隔(如 1=class_0,class_1),比对时只要命中其中任意一个类别即算匹配,指标按合并后的组统计。"
+                  tooltip="附录N 结果的编码字段(type,未命中时按 value 兜底)测试比对前按此映射转为测试数据集的类别;右值填类别名或类别ID 都能匹配(算法输出的 label 同理)。未映射的用 type 原文参与比对。一个编码对应数据集多个类别时右值可逗号分隔(如 1=class_0,class_1),比对时只要命中其中任意一个类别即算匹配,指标按合并后的组统计。映射命中的整图结论(无定位框)会保留:判别类算法请配 classify 类型的测试数据集,按整图 top1 准确率评估;检测类数据集需要框重叠,无框结论无法计分。"
                   extra="类别权威来源是测试数据集的标注,这里只负责把服务报文里的编码(type/value)翻译成与标注一致的类别名;一个编码覆盖多个类别时右值逗号分隔(1=class_0,class_1)。"
                 >
                   <AntdInput.TextArea rows={3} placeholder={"2001=裂缝\n1=class_0,class_1"} />
