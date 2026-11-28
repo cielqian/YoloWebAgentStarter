@@ -336,3 +336,40 @@ def test_parse_appendix_n_callback_skips_no_target_receipts() -> None:
     assert len(detections) == 2
     assert detections[0]["bbox"] == [10, 10, 40, 40] and detections[0]["score"] == 0.93
     assert detections[1]["bbox"] is None and detections[1]["score"] == 0.8
+
+
+def test_parse_appendix_n_callback_value_key_fallback() -> None:
+    """映射键未命中 type 时按 value 兜底:判别类算法 type 固定、类别编码在 value。
+
+    用户的 1=class_0,class_1 配置(键是 value 的值)不改动即可生效。
+    """
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{
+            "objectId": "p1",
+            "results": [
+                {"type": "hzyw", "value": "1", "code": "2000", "conf": 0.93,
+                 "pos": [{"areas": [{"x": 10, "y": 10}, {"x": 50, "y": 50}]}]},
+                {"type": "hzyw", "value": "0", "code": "2000", "conf": 0.0, "pos": []},  # 无目标回执 → 跳过
+            ],
+        }],
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"1": "class_0,class_1"}})
+    assert len(detections) == 1
+    assert detections[0]["label"] == "class_0,class_1"
+
+
+def test_parse_appendix_n_callback_type_key_takes_priority() -> None:
+    """type 与 value 都命中映射时以 type 为准(协议口径:type 是识别类型编码)。"""
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{
+            "objectId": "p1",
+            "results": [{"type": "tx_pb", "value": "1", "code": "2000", "conf": 0.9,
+                         "pos": [{"areas": [{"x": 0, "y": 0}, {"x": 10, "y": 10}]}]}],
+        }],
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"tx_pb": "按type", "1": "按value"}})
+    assert detections[0]["label"] == "按type"

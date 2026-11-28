@@ -301,8 +301,9 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
 
     结构:{requestId, resultList|resultsList: [{objectId, results: [{type, value,
     code, resImageUrl, pos, conf, desc}]}]};code 非 2000 的条目抛出携带码的
-    ValidationError(由回调路由落 call_failed),type 经 type_class_map 映射为类别名;
-    无定位且无置信度的结果行(判别类算法的「无目标」回执)不产出预测。
+    ValidationError(由回调路由落 call_failed),type_class_map 的键先按 type
+    匹配、未命中按 value 兜底,映射为类别名;无定位且无置信度的结果行
+    (判别类算法的「无目标」回执)不产出预测。
     """
 
     config = parse_config or {}
@@ -330,7 +331,10 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
                     f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
                 )
             raw_type = str(result.get("type") or "")
-            label = str(type_class_map.get(raw_type, raw_type))
+            raw_value = str(result.get("value") or "")
+            # 映射键先按 type 匹配,未命中再按 value 兜底:判别类算法 type 固定、
+            # 类别判别编码常在 value(如 value=1 表示检出),两种配法都支持
+            label = str(type_class_map.get(raw_type) or type_class_map.get(raw_value) or raw_type)
             try:
                 score = round(float(result.get("conf") or 0.0), 4)
             except (TypeError, ValueError):
