@@ -433,7 +433,11 @@ def validate_service(
         from app.algorithm_test.metrics import build_label_groups
 
         label_groups = build_label_groups((service.parse_config or {}).get("type_class_map") or {}, class_names)
-        comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou, label_groups=label_groups)
+        if (test_dataset.task_type or "detect") == "classify":
+            # classify 数据集:整图结论比对(无框,不做 IoU)
+            comparison = service_invoke.compare_classify_with_expected(detections, annotations, class_names, label_groups=label_groups)
+        else:
+            comparison = service_invoke.compare_with_expected(detections, annotations, class_names, iou_threshold=payload.iou, label_groups=label_groups)
         return ServiceValidateResponse(
             request_url=url,
             request_body=body,

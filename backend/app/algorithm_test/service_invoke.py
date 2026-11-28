@@ -259,6 +259,32 @@ def compare_with_expected(
     return {"matched": matched, "missed": missed, "false_alarms": false_alarms, "image_accuracy": (matched / total) if total else 1.0}
 
 
+def compare_classify_with_expected(
+    detections: list[dict[str, Any]],
+    annotations: list[TestAnnotation],
+    class_names: dict[str, str],
+    *,
+    label_groups: dict[str, str] | None = None,
+) -> dict[str, int]:
+    """分类口径单图比对:最高分预测的类别 vs 标注类别(整图结论,无 IoU)。
+
+    classify 数据集的标注无框,检测口径的 IoU 比对对它没有意义;
+    判别类算法(value=0/1 整图结论)经类别映射翻译后在此直接对类别。
+    """
+
+    from app.algorithm_test.metrics import canonical_label, resolve_prediction_label
+
+    truths = [item for item in annotations if not getattr(item, "difficult", False)]
+    truth = canonical_label(class_names.get(truths[0].test_class_id, ""), label_groups) if truths else ""
+    prediction = max(detections, key=lambda item: item.get("score") or 0.0) if detections else None
+    pred_label = resolve_prediction_label(str(prediction.get("label") or ""), class_names, label_groups) if prediction else ""
+    matched = 1 if truth and pred_label == truth else 0
+    missed = 1 if truth and not matched else 0
+    false_alarms = 1 if not truth and pred_label else 0
+    total = matched + missed + false_alarms
+    return {"matched": matched, "missed": missed, "false_alarms": false_alarms, "image_accuracy": (matched / total) if total else 1.0}
+
+
 # ---------------------------------------------------------------------------
 # 附录N 异步回调(picAnalyseRetNotify)解析
 # ---------------------------------------------------------------------------

@@ -186,6 +186,33 @@ def test_compare_with_expected_multi_class_mapping() -> None:
     assert result["false_alarms"] == 0
 
 
+def test_compare_classify_with_expected_verdict() -> None:
+    """分类口径试跑比对:整图结论(编码→类别映射)与标注类别直接比对,无框也命中。"""
+
+    from app.algorithm_test.service_invoke import compare_classify_with_expected
+
+    class_names = {"tcls-0": "class_0", "tcls-1": "class_1"}
+    # 未倒地图:标注 class_0,算法 value=0 → 映射 class_0(无框无分) → 对
+    result = compare_classify_with_expected(
+        [{"label": "class_0", "score": 0.0, "bbox": None}],
+        [_Annotation("tcls-0", None, None, None, None)],
+        class_names,
+    )
+    assert result == {"matched": 1, "missed": 0, "false_alarms": 0, "image_accuracy": 1.0}
+
+    # 倒地图:标注 class_1,算法回 value=0 → class_0 → 错(漏)
+    result = compare_classify_with_expected(
+        [{"label": "class_0", "score": 0.0, "bbox": None}],
+        [_Annotation("tcls-1", None, None, None, None)],
+        class_names,
+    )
+    assert result["matched"] == 0 and result["missed"] == 1 and result["image_accuracy"] == 0.0
+
+    # 无标注 + 有预测 → 误检
+    result = compare_classify_with_expected([{"label": "class_1", "score": 0.9, "bbox": [1, 2, 3, 4]}], [], class_names)
+    assert result["false_alarms"] == 1
+
+
 def test_metric_image_applies_label_groups() -> None:
     """批量口径:预测多值 label 与 GT 标注双侧归一到组代表名。"""
 
