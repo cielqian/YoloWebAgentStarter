@@ -373,3 +373,53 @@ def test_parse_appendix_n_callback_type_key_takes_priority() -> None:
     }
     detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"tx_pb": "按type", "1": "按value"}})
     assert detections[0]["label"] == "按type"
+
+
+def test_parse_appendix_n_callback_honors_jsonpath_config() -> None:
+    """回调模式:JSONPath 绑定优先作用于回调体——列表根/类别取用户配置,
+    未命中的字段(分数/框)按附录N 协议兜底(conf/pos)。"""
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{
+            "objectId": "p1",
+            "results": [
+                {"type": "hzyw", "value": "1", "code": "2000", "conf": 0.93,
+                 "pos": [{"areas": [{"x": 10, "y": 10}, {"x": 50, "y": 50}]}]},
+                {"type": "hzyw", "value": "0", "code": "2000", "conf": 0.0, "pos": []},  # 无目标回执 → 跳过
+            ],
+        }],
+    }
+    config = {
+        "root_path": "$.resultList[0].results[*]",
+        "label_path": "value",       # 类别取 value → 经映射翻译
+        "score_path": "score",       # 行里没有 score → 兜底 conf
+        "bbox_path": "bbox",         # 行里没有 bbox → 兜底 pos(两点 → 矩形)
+        "bbox_format": "xyxy",
+        "type_class_map": {"1": "class_0,class_1"},
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, config)
+    assert len(detections) == 1
+    assert detections[0]["label"] == "class_0,class_1"
+    assert detections[0]["score"] == 0.93
+    assert detections[0]["bbox"] == [10, 10, 40, 40]
+
+
+def test_parse_appendix_n_callback_root_path_body_falls_back_to_protocol() -> None:
+    """列表根指向整个回调体($)时不是结果数组:按协议遍历兜底(存量配置兼容)。"""
+
+    payload = dict(CALLBACK_BODY)
+    payload["requestId"] = "r1"
+    config = {
+        "root_path": "$",
+        "label_path": "label",
+        "score_path": "score",
+        "bbox_path": "bbox",
+        "bbox_format": "xyxy",
+        "type_class_map": {"tx_pb": "判别-破损"},
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, config)
+    assert len(detections) == 1
+    assert detections[0]["label"] == "判别-破损"
+    assert detections[0]["bbox"] == [10, 10, 40, 40]
+    assert detections[0]["object_id"] == "p1"

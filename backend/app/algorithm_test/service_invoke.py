@@ -296,62 +296,143 @@ def _pos_to_shapes(pos: Any) -> tuple[list[float] | None, list[list[float]] | No
     return None, points
 
 
+# 结果行才有的字段:用于判断列表根选中的是不是结果数组(整个回调体不算)
+_RESULT_ROW_KEYS = {"type", "value", "conf", "pos", "code", "label", "score", "bbox", "polygon"}
+
+
+def _callback_rows(body: dict, config: dict) -> list[tuple[dict, str]]:
+    """定位回调体的结果行,返回 (result, objectId) 对。
+
+    JSONPath 列表根优先——回调模式下返回的才是真正要解析的数据,用户配置的
+    列表根(如 $.resultList[0].results[*])直接作用于回调体;要求选中结果数组
+    且行里有结果字段(列表根 "$" 指向整个回调体时不算,走协议兜底)。
+    兜底按附录N 协议遍历 resultList|resultsList → results。自定义列表根取不到
+    父级 objectId,记空串(仅信息展示用)。
+    """
+
+    root_path = str(config.get("root_path") or "").strip()
+    if root_path:
+        matched = jsonpath_query(body, root_path)
+        if isinstance(matched, list) and matched and any(
+            isinstance(row, dict) and not row.keys().isdisjoint(_RESULT_ROW_KEYS) for row in matched
+        ):
+            return [(row, "") for row in matched if isinstance(row, dict)]
+    raw_rows = body.get("resultList")
+    if not isinstance(raw_rows, list):
+        raw_rows = body.get("resultsList")
+    if isinstance(raw_rows, list):
+        return [
+            (result, str(row.get("objectId") or ""))
+            for row in raw_rows if isinstance(row, dict)
+            for result in row.get("results") or [] if isinstance(result, dict)
+        ]
+    raise ValidationError("appendix_n_callback_shape", "回调缺少 resultList/resultsList 数组,且列表根 JSONPath 未选中结果数组。")
+
+
+def _callback_label(result: dict, config: dict, type_class_map: dict) -> str:
+    """类别:label_path 在回调体结果行上命中优先,经 type_class_map 翻译成类别名。
+
+    label_path 未配置或未命中时按协议链兜底:type → value → type 原文
+    (判别类算法 type 固定、判别编码常在 value,两种配法都支持)。
+    """
+
+    label_path = str(config.get("label_path") or "").strip()
+    extracted = ""
+    if label_path:
+        values = jsonpath_query(result, label_path)
+        if values and values[0] not in (None, ""):
+            extracted = str(values[0])
+    if not extracted:
+        raw_type = str(result.get("type") or "")
+        raw_value = str(result.get("value") or "")
+        return str(type_class_map.get(raw_type) or type_class_map.get(raw_value) or raw_type)
+    return str(type_class_map.get(extracted) or extracted)
+
+
+def _callback_score(result: dict, config: dict) -> float:
+    """分数:score_path 命中优先(须是数值),未命中兜底取附录N conf。"""
+
+    raw = None
+    score_path = str(config.get("score_path") or "").strip()
+    if score_path:
+        values = jsonpath_query(result, score_path)
+        if values and isinstance(values[0], (int, float)):
+            raw = values[0]
+    if raw is None:
+        raw = result.get("conf")
+    try:
+        return round(float(raw or 0.0), 4)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _callback_shapes(result: dict, config: dict) -> tuple[list[float] | None, list[list[float]] | None]:
+    """定位:bbox_path/polygon_path 命中优先(按 bbox_format 归一),未命中兜底附录N pos。"""
+
+    bbox_path = str(config.get("bbox_path") or "").strip()
+    if bbox_path:
+        values = jsonpath_query(result, bbox_path)
+        if values and isinstance(values[0], list):
+            try:
+                bbox = _normalize_bbox([float(item) for item in values[0][:4]], str(config.get("bbox_format") or "xyxy"))
+            except (TypeError, ValueError):
+                bbox = None
+            if bbox:
+                return bbox, None
+    polygon_path = str(config.get("polygon_path") or "").strip()
+    if polygon_path:
+        values = jsonpath_query(result, polygon_path)
+        if values and isinstance(values[0], list):
+            polygon = [
+                [float(point[0]), float(point[1])]
+                for point in values[0]
+                if isinstance(point, (list, tuple)) and len(point) >= 2
+            ]
+            if polygon:
+                return None, polygon
+    return _pos_to_shapes(result.get("pos"))
+
+
 def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) -> list[dict[str, Any]]:
     """解析 picAnalyseRetNotify 回调体,产出与同步解析同构的 detections 列表。
 
-    结构:{requestId, resultList|resultsList: [{objectId, results: [{type, value,
-    code, resImageUrl, pos, conf, desc}]}]};code 非 2000 的条目抛出携带码的
-    ValidationError(由回调路由落 call_failed),type_class_map 的键先按 type
-    匹配、未命中按 value 兜底,映射为类别名;无定位且无置信度的结果行
+    回调模式下 picAnalyse 的直接应答只是接收确认,真正要解析的是回调体:
+    JSONPath 绑定(列表根/类别/分数/框)优先作用于回调体,未配置或未命中的
+    字段按附录N 协议解析(resultList|resultsList → results → type/value/conf/pos,
+    类别经 type_class_map 翻译)。code 非 2000 的条目抛出携带码的
+    ValidationError(由回调路由落 call_failed);无定位且无置信度的结果行
     (判别类算法的「无目标」回执)不产出预测。
     """
 
     config = parse_config or {}
     type_class_map = config.get("type_class_map") or {}
     body = payload if isinstance(payload, dict) else {}
-    rows = body.get("resultList")
-    if not isinstance(rows, list):
-        rows = body.get("resultsList")
-    if not isinstance(rows, list):
-        raise ValidationError("appendix_n_callback_shape", "回调缺少 resultList/resultsList 数组。")
     detections: list[dict[str, Any]] = []
-    for row in rows:
-        if not isinstance(row, dict):
+    for result, object_id in _callback_rows(body, config):
+        try:
+            code = int(result.get("code") or 2000)
+        except (TypeError, ValueError):
+            code = 2000
+        if code != 2000:
+            raise ValidationError(
+                "appendix_n_result_error",
+                f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
+            )
+        label = _callback_label(result, config, type_class_map)
+        score = _callback_score(result, config)
+        bbox, polygon = _callback_shapes(result, config)
+        if bbox is None and polygon is None and score <= 0.0:
+            # 无定位且无置信度:判别类算法的「无目标」回执(value=0)不是一条预测,
+            # 保留会以 score=0 的 FP 身份压垮 P-R 曲线/mAP 分母
             continue
-        for result in row.get("results") or []:
-            if not isinstance(result, dict):
-                continue
-            try:
-                code = int(result.get("code") or 2000)
-            except (TypeError, ValueError):
-                code = 2000
-            if code != 2000:
-                raise ValidationError(
-                    "appendix_n_result_error",
-                    f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
-                )
-            raw_type = str(result.get("type") or "")
-            raw_value = str(result.get("value") or "")
-            # 映射键先按 type 匹配,未命中再按 value 兜底:判别类算法 type 固定、
-            # 类别判别编码常在 value(如 value=1 表示检出),两种配法都支持
-            label = str(type_class_map.get(raw_type) or type_class_map.get(raw_value) or raw_type)
-            try:
-                score = round(float(result.get("conf") or 0.0), 4)
-            except (TypeError, ValueError):
-                score = 0.0
-            bbox, polygon = _pos_to_shapes(result.get("pos"))
-            if bbox is None and polygon is None and score <= 0.0:
-                # 无定位且无置信度:判别类算法的「无目标」回执(value=0)不是一条预测,
-                # 保留会以 score=0 的 FP 身份压垮 P-R 曲线/mAP 分母
-                continue
-            detections.append({
-                "label": label,
-                "score": score,
-                "bbox": bbox,
-                "polygon": polygon,
-                "value": str(result.get("value") or ""),
-                "desc": str(result.get("desc") or ""),
-                "object_id": str(row.get("objectId") or ""),
-                "res_image_url": str(result.get("resImageUrl") or ""),
-            })
+        detections.append({
+            "label": label,
+            "score": score,
+            "bbox": bbox,
+            "polygon": polygon,
+            "value": str(result.get("value") or ""),
+            "desc": str(result.get("desc") or ""),
+            "object_id": object_id,
+            "res_image_url": str(result.get("resImageUrl") or ""),
+        })
     return detections

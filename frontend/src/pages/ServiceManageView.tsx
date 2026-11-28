@@ -964,10 +964,10 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
             <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
               {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
                 <Alert
-                  type="warning"
+                  type="info"
                   showIcon
                   style={{ marginBottom: 8 }}
-                  title="回调模式下,结果由 picAnalyseRetNotify 回调按附录N 协议固定解析(type/value/conf/pos),下面的 JSONPath 绑定不参与解析(仅同步模式作用于 picAnalyse 应答体);类别翻译用上方「类别映射」。"
+                  title="回调模式:picAnalyse 的直接应答只是接收确认,真正解析的是 picAnalyseRetNotify 回调体。下面的 JSONPath 绑定优先作用于回调体(列表根须选中结果数组,如 $.resultList[0].results[*]);未配置或未命中的字段按附录N 协议解析(类别 type→value、分数 conf、定位 pos),类别经「类别映射」翻译。"
                 />
               ) : null}
             </Form.Item>
