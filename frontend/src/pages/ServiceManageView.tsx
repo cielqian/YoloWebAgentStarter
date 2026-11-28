@@ -925,9 +925,9 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
               {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
                 <Form.Item
                   name="type_class_map"
-                  label="类别映射(每行 type=类别名)"
-                  tooltip="附录N 结果的 type 字段常为编码(如 2001),测试比对前按此映射转为测试数据集的类别;右值填类别名或类别ID 都能匹配(算法输出的 label 同理)。映射键先按 result 的 type 匹配,未命中再按 value 兜底(判别类算法 type 固定、判别编码常在 value,配 1=… 也能生效)。未映射的用 type 原文参与比对。一个编码对应数据集多个类别时右值可逗号分隔(如 1=class_0,class_1),比对时只要命中其中任意一个类别即算匹配,指标按合并后的组统计。"
-                  extra="类别权威来源是测试数据集的标注,这里只负责把服务报文里的 type 翻译成与标注一致的类别名;一个 type 覆盖多个类别时右值逗号分隔(1=class_0,class_1)。"
+                  label="类别映射(每行 编码=类别名)"
+                  tooltip="附录N 结果的编码字段(type,未命中时按 value 兜底)测试比对前按此映射转为测试数据集的类别;右值填类别名或类别ID 都能匹配(算法输出的 label 同理)。未映射的用 type 原文参与比对。一个编码对应数据集多个类别时右值可逗号分隔(如 1=class_0,class_1),比对时只要命中其中任意一个类别即算匹配,指标按合并后的组统计。"
+                  extra="类别权威来源是测试数据集的标注,这里只负责把服务报文里的编码(type/value)翻译成与标注一致的类别名;一个编码覆盖多个类别时右值逗号分隔(1=class_0,class_1)。"
                 >
                   <AntdInput.TextArea rows={3} placeholder={"2001=裂缝\n1=class_0,class_1"} />
                 </Form.Item>
@@ -961,6 +961,16 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
                 <AntdButton size="small" onClick={() => applyPick("bbox")}>设为框</AntdButton>
               </Space>
             )}
+            <Form.Item noStyle shouldUpdate={(prev, next) => prev.response_mode !== next.response_mode}>
+              {({ getFieldValue }) => getFieldValue("response_mode") === "callback" ? (
+                <Alert
+                  type="warning"
+                  showIcon
+                  style={{ marginBottom: 8 }}
+                  title="回调模式下,结果由 picAnalyseRetNotify 回调按附录N 协议固定解析(type/value/conf/pos),下面的 JSONPath 绑定不参与解析(仅同步模式作用于 picAnalyse 应答体);类别翻译用上方「类别映射」。"
+                />
+              ) : null}
+            </Form.Item>
             <Typography.Text type="secondary" style={{ display: "block", marginBottom: 8 }}>返回结果解析(JSONPath 绑定,可由对象树点选生成)</Typography.Text>
             <Flex gap={8}>
               <Form.Item name="root_path" style={{ flex: 1 }}><AntdInput addonBefore="列表根" /></Form.Item>
