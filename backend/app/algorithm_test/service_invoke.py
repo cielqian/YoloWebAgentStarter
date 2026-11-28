@@ -301,7 +301,8 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
 
     结构:{requestId, resultList|resultsList: [{objectId, results: [{type, value,
     code, resImageUrl, pos, conf, desc}]}]};code 非 2000 的条目抛出携带码的
-    ValidationError(由回调路由落 call_failed),type 经 type_class_map 映射为类别名。
+    ValidationError(由回调路由落 call_failed),type 经 type_class_map 映射为类别名;
+    无定位且无置信度的结果行(判别类算法的「无目标」回执)不产出预测。
     """
 
     config = parse_config or {}
@@ -335,6 +336,10 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
             except (TypeError, ValueError):
                 score = 0.0
             bbox, polygon = _pos_to_shapes(result.get("pos"))
+            if bbox is None and polygon is None and score <= 0.0:
+                # 无定位且无置信度:判别类算法的「无目标」回执(value=0)不是一条预测,
+                # 保留会以 score=0 的 FP 身份压垮 P-R 曲线/mAP 分母
+                continue
             detections.append({
                 "label": label,
                 "score": score,

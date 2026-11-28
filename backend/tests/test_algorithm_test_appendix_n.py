@@ -314,3 +314,25 @@ def test_parse_appendix_n_callback_multi_class_map() -> None:
     payload = dict(CALLBACK_BODY)
     detections = service_invoke.parse_appendix_n_callback(payload, {"type_class_map": {"tx_pb": "判别-破损,判别-污损"}})
     assert detections[0]["label"] == "判别-破损,判别-污损"
+
+
+def test_parse_appendix_n_callback_skips_no_target_receipts() -> None:
+    """无定位且无置信度的结果行(判别类算法 value=0 的「无目标」回执)不产出预测。"""
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{
+            "objectId": "p1",
+            "results": [
+                {"type": "hzyw", "value": "0", "code": "2000", "conf": 0.0, "pos": []},              # 无目标回执 → 跳过
+                {"type": "hzyw", "value": "1", "code": "2000", "conf": 0.93,
+                 "pos": [{"areas": [{"x": 10, "y": 10}, {"x": 50, "y": 50}]}]},                       # 真检出 → 保留
+                {"type": "hzyw", "value": "", "code": "2000"},                                        # 无 conf 无 pos → 跳过
+                {"type": "hzyw", "value": "1", "code": "2000", "conf": 0.8},                          # 有 conf 无定位 → 保留
+            ],
+        }],
+    }
+    detections = service_invoke.parse_appendix_n_callback(payload, {})
+    assert len(detections) == 2
+    assert detections[0]["bbox"] == [10, 10, 40, 40] and detections[0]["score"] == 0.93
+    assert detections[1]["bbox"] is None and detections[1]["score"] == 0.8
