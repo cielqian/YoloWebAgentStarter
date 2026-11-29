@@ -444,3 +444,100 @@ def test_parse_appendix_n_callback_keeps_mapped_verdict_rows() -> None:
     assert detections[0]["label"] == "class_1"
     assert detections[0]["bbox"] is None
     assert detections[0]["score"] == 0.0
+
+
+def test_parse_appendix_n_callback_point_mode() -> None:
+    """点位模式:value 即结论——reading 返回原文、status 经映射翻译,无定位也不跳过。"""
+
+    payload = {
+        "requestId": "r1",
+        "resultList": [{"objectId": "tann-1", "results": [{"type": "light", "value": "2", "code": "2000"}]}],
+    }
+    reading = service_invoke.parse_appendix_n_callback(payload, {"point_mode": "reading"})
+    assert reading[0]["label"] == "2" and reading[0]["bbox"] is None and reading[0]["value"] == "2"
+    status = service_invoke.parse_appendix_n_callback(payload, {"point_mode": "status", "type_class_map": {"2": "亮"}})
+    assert status[0]["label"] == "亮"
+
+
+def test_point_status_task_end_to_end(client: TestClient, monkeypatch) -> None:
+    """点位状态任务全链路:按标注框裁剪点位图逐点调用,回调 value 经映射与期望状态比对。"""
+
+    from app.core.models import TestAnnotation, TestClassLabel as PointClass, TestDataset as PointDataset, TestImage as PointImage
+
+    session_factory = client.app.state.database.session_factory
+    storage = client.app.state.storage
+    task_runner.configure(session_factory, storage, client.app.state.settings)
+    with session_factory() as session:
+        session.add(PointDataset(id="tds-pt", name="指示灯点位集", task_type="status"))
+        session.flush()
+        session.add(PointClass(id="tcls-on", test_dataset_id="tds-pt", class_index=0, name="亮", color="#22c55e"))
+        session.add(PointClass(id="tcls-off", test_dataset_id="tds-pt", class_index=1, name="灭", color="#94a3b8"))
+        storage_name, _w, _h = storage.write_test_image("tds-pt", "timg-pt", "panel.png", png_bytes(), max_bytes=10 * 1024 * 1024)
+        session.add(PointImage(id="timg-pt", test_dataset_id="tds-pt", file_name="panel.png", storage_name=storage_name, width=640, height=480, status="marked"))
+        session.add(TestAnnotation(id="tann-on", test_image_id="timg-pt", test_dataset_id="tds-pt", test_class_id="tcls-on", type="bbox", x=10, y=10, width=40, height=40, source="manual", sort_order=0))
+        session.add(TestAnnotation(id="tann-off", test_image_id="timg-pt", test_dataset_id="tds-pt", test_class_id="tcls-off", type="bbox", x=200, y=200, width=40, height=40, source="manual", sort_order=1))
+        session.add(AlgorithmService(
+            id="asvc-pt", name="指示灯识别", algo_name="light_algo", model_id=None, node_id="node-1", host="127.0.0.1", port=20011, status="running",
+            request_config={
+                "method": "POST", "url_template": "http://{{host}}:20011/picAnalyse",
+                "headers": {"Content-Type": "application/json;charset=UTF-8"},
+                "body_template": {
+                    "requestHostIp": "{{callback_host}}", "requestHostPort": "{{callback_port}}",
+                    "requestId": "{{request_id}}",
+                    "objectList": [{"objectId": "{{object_id}}", "typeList": ["{{type}}"], "imageUrlList": ["{{image_url}}"]}],
+                },
+            },
+            parse_config={"root_path": "$", "label_path": "value", "score_path": "score", "bbox_path": "bbox", "bbox_format": "xyxy", "type_class_map": {"2": "亮", "1": "灭"}},
+            deploy_config={"base_image": "i", "start_cmd": "x", "container_name": "c", "container_port": 8000, "host_port": 20011, "health_timeout_s": 5, "restart_policy": "no", "response_mode": "callback", "callback_timeout_s": 10, "task_type_map": {"status": "light"}},
+        ))
+        session.commit()
+
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
+    monkeypatch.setattr(service_invoke, "render_point_crop", lambda storage, dataset_id, storage_name, bbox: b"fake-jpeg")
+    monkeypatch.setattr(service_invoke, "ensure_point_image_on_ftp", lambda settings, ftp_dir, name, content: f"{ftp_dir}/{name}")
+
+    def fake_call(request_config, context, *, timeout=30.0):
+        request_id = context["request_id"]
+        object_id = context["object_id"]
+        value = "2" if object_id == "tann-on" else "1"
+
+        def deliver() -> None:
+            time.sleep(0.2)
+            client.post("/api/algorithm-test/callback/picAnalyseRetNotify", json={
+                "requestId": request_id,
+                "resultList": [{"objectId": object_id, "results": [{"type": "light", "value": value, "code": "2000"}]}],
+            })
+        threading.Thread(target=deliver, daemon=True).start()
+        return 200, 5.0, {"code": 200}
+
+    monkeypatch.setattr(service_invoke, "call_service", fake_call)
+
+    response = client.post("/api/algorithm-test/tasks", json={"name": "指示灯点位", "service_id": "asvc-pt", "test_dataset_id": "tds-pt"})
+    assert response.status_code == 201, response.text
+    payload = _wait_status(client, response.json()["id"], {"completed", "failed"})
+    assert payload["status"] == "completed", payload.get("error_message")
+
+    records = client.get("/api/algorithm-test/records").json()
+    record_id = next(item["id"] for item in records if item["test_dataset_id"] == "tds-pt")
+    detail = client.get(f"/api/algorithm-test/records/{record_id}").json()
+    metrics = detail["metrics_auto"]
+    # 两个点位:value 2→亮、1→灭,与期望状态一致 → 点位准确率 100%
+    assert metrics["point"] == {"kind": "status", "total": 2, "correct": 2, "accuracy": 1.0}
+    per = {row["class"]: row for row in metrics["per_class"]}
+    assert per["亮"]["correct"] == 1 and per["灭"]["correct"] == 1
+
+    images = client.get(f"/api/algorithm-test/records/{record_id}/images").json()
+    assert images["total"] == 2  # 每点位一行
+    labels = {}
+    for item in images["items"]:
+        assert item["status"] == "ok"
+        prediction = item["predictions"][0]
+        # 点位占位已合并:annotation_id/bbox 与解析出的结论都在
+        assert prediction["annotation_id"] in ("tann-on", "tann-off")
+        assert prediction["bbox"] == [10.0, 10.0, 40.0, 40.0] or prediction["bbox"] == [200.0, 200.0, 40.0, 40.0]
+        labels[prediction["annotation_id"]] = prediction["label"]
+    assert labels == {"tann-on": "亮", "tann-off": "灭"}
+    # 逐点位 CSV
+    csv_response = client.get(f"/api/algorithm-test/records/{record_id}/images-metrics.csv")
+    assert csv_response.status_code == 200
+    assert "expected" in csv_response.text and "亮" in csv_response.text

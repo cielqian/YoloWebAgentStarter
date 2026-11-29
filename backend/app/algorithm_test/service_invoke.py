@@ -75,6 +75,26 @@ def delete_ftp_tmp_dir_delayed(settings: Settings, ftp_dir: str, delay_seconds: 
     timer.start()
 
 
+def _apply_protocol_placeholders(context: dict[str, str], *, settings: Settings | None, test_dataset: TestDataset, deploy_config: dict) -> None:
+    """公共占位符:附录N 回调地址 + 任务类型映射({{type}} → 附录N type 编码)。"""
+
+    # 附录N requestHostIp/requestHostPort:结果回调到平台的地址
+    if settings is not None:
+        base = str(settings.backend_base_url or "").strip()
+        if base:
+            from urllib.parse import urlparse
+
+            parsed = urlparse(base if "://" in base else f"http://{base}")
+            if parsed.hostname:
+                context["callback_host"] = parsed.hostname
+            if parsed.port:
+                context["callback_port"] = str(parsed.port)
+            context["callback_url"] = f"{base.rstrip('/')}/api/algorithm-test/callback/picAnalyseRetNotify"
+    task_type_map = (deploy_config or {}).get("task_type_map") or {}
+    if test_dataset.task_type in task_type_map:
+        context["type"] = str(task_type_map[test_dataset.task_type])
+
+
 def build_call_context(
     *,
     host: str,
@@ -96,24 +116,65 @@ def build_call_context(
         context["port"] = str(port)
     if normal_url:
         context["image_normal_url"] = normal_url
-    # 附录N requestHostIp/requestHostPort:结果回调到平台的地址
-    if settings is not None:
-        base = str(settings.backend_base_url or "").strip()
-        if base:
-            from urllib.parse import urlparse
-
-            parsed = urlparse(base if "://" in base else f"http://{base}")
-            if parsed.hostname:
-                context["callback_host"] = parsed.hostname
-            if parsed.port:
-                context["callback_port"] = str(parsed.port)
-            context["callback_url"] = f"{base.rstrip('/')}/api/algorithm-test/callback/picAnalyseRetNotify"
     if image.point_id:
         context["object_id"] = image.point_id
-    task_type_map = (deploy_config or {}).get("task_type_map") or {}
-    if test_dataset.task_type in task_type_map:
-        context["type"] = str(task_type_map[test_dataset.task_type])
+    _apply_protocol_placeholders(context, settings=settings, test_dataset=test_dataset, deploy_config=deploy_config)
     return context
+
+
+def build_point_call_context(
+    *,
+    host: str,
+    test_dataset: TestDataset,
+    point_id: str,
+    image_url: str,
+    deploy_config: dict,
+    settings: Settings | None = None,
+    port: int | None = None,
+) -> dict[str, str]:
+    """点位类调用的占位符上下文:objectId=点位标识,imageUrl=裁剪后的点位图。
+
+    附录N 按点位调用(objectList 每项一个点位、typeList 单一状态类型);
+    点位图由平台按标注框裁剪上传,协议本身不带坐标。
+    """
+
+    context = {
+        "host": host,
+        "request_id": uuid.uuid4().hex,
+        "image_url": image_url,
+        "object_id": point_id,
+    }
+    if port:
+        context["port"] = str(port)
+    _apply_protocol_placeholders(context, settings=settings, test_dataset=test_dataset, deploy_config=deploy_config)
+    return context
+
+
+def render_point_crop(storage: Storage, dataset_id: str, storage_name: str, bbox: tuple[float, float, float, float]) -> bytes:
+    """按标注框裁剪点位图(JPEG);框超界按图像边缘收敛。"""
+
+    import io
+
+    from PIL import Image as PilImage
+
+    source = storage.test_image_path(dataset_id, storage_name)
+    with PilImage.open(source) as original:
+        image = original.convert("RGB")
+        width, height = image.size
+        left = max(0, min(int(bbox[0]), width - 1))
+        top = max(0, min(int(bbox[1]), height - 1))
+        right = max(left + 1, min(int(bbox[0] + bbox[2]), width))
+        bottom = max(top + 1, min(int(bbox[1] + bbox[3]), height))
+        buffer = io.BytesIO()
+        image.crop((left, top, right, bottom)).save(buffer, format="JPEG", quality=92)
+        return buffer.getvalue()
+
+
+def ensure_point_image_on_ftp(settings: Settings, ftp_dir: str, name: str, content: bytes) -> str:
+    """上传点位裁剪图到本次执行的临时分发目录,返回 FTP 相对路径。"""
+
+    FtpService(settings).upload(ftp_dir, name, content)
+    return join_ftp_path(ftp_dir, name)
 
 
 def check_ack_code(payload: Any) -> int | None:
@@ -435,10 +496,14 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
     类别经 type_class_map 翻译)。code 非 2000 的条目抛出携带码的
     ValidationError(由回调路由落 call_failed);未映射且无定位无置信度的结果行
     (判别类算法的「无目标」回执)不产出预测,映射命中的整图结论保留。
+    parse_config 里注入 point_mode=status|reading 时为点位口径:value 即结论,
+    不跳过、不取算法侧定位(位置来自平台标注)。
     """
 
     config = parse_config or {}
     type_class_map = config.get("type_class_map") or {}
+    # 点位类任务注入的模式(status/reading):value 即结论,不跳过、不取算法侧定位
+    point_mode = str(config.get("point_mode") or "")
     body = payload if isinstance(payload, dict) else {}
     detections: list[dict[str, Any]] = []
     for result, object_id in _callback_rows(body, config):
@@ -451,6 +516,21 @@ def parse_appendix_n_callback(payload: Any, parse_config: dict | None = None) ->
                 "appendix_n_result_error",
                 f"分析结果 code={code}:{RESULT_CODE_MESSAGES.get(code, '未知结果码')}。",
             )
+        if point_mode:
+            # 点位调用:平台按标注框裁剪点位图,value 直接就是结论——
+            # reading 取原始读数(不做映射),status 经类别映射翻译状态码
+            label = _callback_label(result, config, type_class_map)[0] if point_mode == "status" else str(result.get("value") or "")
+            detections.append({
+                "label": label,
+                "score": _callback_score(result, config),
+                "bbox": None,
+                "polygon": None,
+                "value": str(result.get("value") or ""),
+                "desc": str(result.get("desc") or ""),
+                "object_id": object_id,
+                "res_image_url": str(result.get("resImageUrl") or ""),
+            })
+            continue
         label, mapped = _callback_label(result, config, type_class_map)
         score = _callback_score(result, config)
         bbox, polygon = _callback_shapes(result, config)

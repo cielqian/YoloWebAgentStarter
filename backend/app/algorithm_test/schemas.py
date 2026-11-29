@@ -7,8 +7,11 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.core.schemas import BBox, OBB
 
-# 算法测试模块不支持 OCR 与 pose:任务类型限定四类。
-TestTaskType = Literal["detect", "segment", "obb", "classify"]
+# 算法测试模块不支持 OCR 与 pose:任务类型限定六类。
+# detect/segment/obb/classify = 整图调用 + IoU/标签比对;
+# status/reading = 升压站点位类(附录N 4.1 设备状态识别):按标注框裁剪点位图
+# 逐点调用,value 直接比对(状态名 / 读数±容差)
+TestTaskType = Literal["detect", "segment", "obb", "classify", "status", "reading"]
 # 用途标签:回归基线 / 扩充集 / 难例集 / 验收集
 TestPurposeTag = Literal["regression", "augment", "hard", "acceptance"]
 TestImageStatus = Literal["unmarked", "marked"]
@@ -185,6 +188,9 @@ class TestAnnotationInput(BaseModel):
     polygon: list[tuple[float, float]] | None = None
     obb: OBB | None = None
     difficult: bool = False
+    # 点位读数类(reading):期望读数与点位级容差(覆盖任务级 tolerance)
+    expected_value: float | None = None
+    point_tolerance: float | None = Field(default=None, ge=0)
 
     @model_validator(mode="after")
     def shape_matches_type(self) -> "TestAnnotationInput":
@@ -304,6 +310,8 @@ class ServiceValidateRequest(BaseModel):
     image_id: str = Field(min_length=1)
     confidence: float = Field(default=0.25, ge=0, le=1)
     iou: float = Field(default=0.5, ge=0, le=1)
+    # 读数类数据集试跑的容差(标注级 point_tolerance 优先)
+    tolerance: float = Field(default=0.0, ge=0)
 
 
 class ParsedDetection(BaseModel):
@@ -320,6 +328,8 @@ class TestTaskCreate(BaseModel):
     confidence: float = Field(default=0.25, ge=0, le=1)
     iou: float = Field(default=0.5, ge=0, le=1)
     warmup_discard: int = Field(default=3, ge=0, le=100)
+    # 读数类任务:|算法值-期望值| ≤ tolerance 判正确(标注级 point_tolerance 优先)
+    tolerance: float = Field(default=0.0, ge=0)
 
 
 class TestTaskResponse(BaseModel):
@@ -389,6 +399,9 @@ class TestAnnotationResponse(BaseModel):
     polygon: list[tuple[float, float]] | None = None
     obb: OBB | None = None
     difficult: bool
+    # 点位读数类(reading):期望读数与点位级容差
+    expected_value: float | None = None
+    point_tolerance: float | None = None
     source: str
     created_at: datetime
     updated_at: datetime

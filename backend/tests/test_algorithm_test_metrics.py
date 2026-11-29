@@ -9,10 +9,12 @@ from app.algorithm_test.metrics import (
     DetectionInput,
     GroundTruthInput,
     ImageInput,
+    PointInput,
     average_precision,
     bbox_iou,
     compute_classify_metrics,
     compute_detection_metrics,
+    compute_point_metrics,
     latency_percentiles,
     match_image,
 )
@@ -274,3 +276,52 @@ class TestPrCurve:
         assert points[0]["tp"] == 1 and points[0]["precision"] == pytest.approx(1.0)
         assert points[1]["fp"] == 1 and points[1]["precision"] == pytest.approx(0.5)
         assert points[2]["precision"] == pytest.approx(0.3333, abs=1e-4)
+
+
+class TestPointMetrics:
+    def test_status_accuracy_and_confusion(self) -> None:
+        points = [
+            PointInput("i1", "a.jpg", 1, (0, 0, 10, 10), expected="亮", actual="亮"),
+            PointInput("i1", "a.jpg", 2, (20, 20, 10, 10), expected="灭", actual="亮"),
+            PointInput("i2", "b.jpg", 1, (0, 0, 10, 10), expected="亮", actual=None, status="call_failed"),
+        ]
+        metrics = compute_point_metrics(points, task_type="status")
+        assert metrics["point"] == {"kind": "status", "total": 3, "correct": 1, "accuracy": round(1 / 3, 4)}
+        per = {row["class"]: row for row in metrics["per_class"]}
+        assert per["亮"]["total"] == 2 and per["亮"]["correct"] == 1
+        assert per["灭"]["total"] == 1 and per["灭"]["correct"] == 0
+        # 调用失败计 (未识别) 列:混淆矩阵可见失败分布(类别按字典序)
+        assert metrics["confusion"]["classes"] == ["(未识别)", "亮", "灭"]
+        triples = {(row[0], row[1]): row[2] for row in metrics["confusion"]["matrix"]}
+        assert triples[(1, 1)] == 1 and triples[(2, 1)] == 1 and triples[(1, 0)] == 1
+        wrong = metrics["error_samples"]["wrong"]
+        assert len(wrong) == 2 and wrong[0]["reason"] == "状态不符" and wrong[1]["reason"] == "调用失败"
+
+    def test_status_label_normalization(self) -> None:
+        # 实际返回编码(2),经 class_labels 翻译成状态名;期望是状态名 → 命中
+        points = [PointInput("i1", "a.jpg", 1, expected="亮", actual="2")]
+        metrics = compute_point_metrics(points, task_type="status", class_labels={"tcls-1": "亮", "2": "亮"})
+        assert metrics["point"]["correct"] == 1
+
+    def test_reading_tolerance_and_stats(self) -> None:
+        points = [
+            PointInput("i1", "a.jpg", 1, (0, 0, 5, 5), expected="10.0", actual="10.3"),
+            PointInput("i1", "a.jpg", 2, (10, 10, 5, 5), expected="5.0", actual="6.5", point_class="电压表", tolerance=2.0),
+            PointInput("i2", "b.jpg", 1, (0, 0, 5, 5), expected="7.0", actual="9.0"),
+            PointInput("i2", "b.jpg", 2, (10, 10, 5, 5), expected="3.0", actual="abc"),
+        ]
+        metrics = compute_point_metrics(points, task_type="reading", tolerance=0.5)
+        point = metrics["point"]
+        assert point["total"] == 4 and point["parsed"] == 3 and point["correct"] == 2
+        assert point["accuracy"] == 0.5 and point["mae"] == round((0.3 + 1.5 + 2.0) / 3, 4) and point["max_abs_error"] == 2.0
+        over = metrics["error_samples"]["over_limit"]
+        assert over[0]["diff"] == 2.0 and over[0]["reason"] == "超差"
+        assert over[1]["reason"] == "未返回数值" and over[1]["diff"] is None
+        per = {row["class"]: row for row in metrics["per_class"]}
+        assert per["电压表"]["total"] == 1 and per["电压表"]["correct"] == 1
+
+    def test_reading_multi_value_takes_first(self) -> None:
+        # 附录N meter 多值逗号分隔:取第一段数值
+        points = [PointInput("i1", "a.jpg", 1, expected="12.0", actual="12.4, 30.1")]
+        metrics = compute_point_metrics(points, task_type="reading", tolerance=0.5)
+        assert metrics["point"]["correct"] == 1

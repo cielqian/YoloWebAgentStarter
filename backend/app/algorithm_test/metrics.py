@@ -591,6 +591,153 @@ def compute_metrics(images: list[ImageInput], *, task_type: str, conf: float, io
     return compute_detection_metrics(images, conf=conf, iou=iou, iou_basis=iou_basis)
 
 
+# 点位类任务类型(附录N 4.1 设备状态识别):status=状态识别(指示灯/压板/刀闸),
+# reading=读数识别(表计/红外温度);按标注框裁剪点位图逐点调用,value 直接比对
+POINT_TASK_TYPES = ("status", "reading")
+
+
+def _parse_reading(text: str | None) -> float | None:
+    """读数解析:取逗号分隔的第一个数值段(附录N meter 多值以逗号分隔),失败返回 None。"""
+
+    if text is None:
+        return None
+    for part in str(text).replace("，", ",").split(","):
+        try:
+            return float(part.strip())
+        except ValueError:
+            continue
+    return None
+
+
+@dataclass(frozen=True)
+class PointInput:
+    """一个点位的比对输入(状态或读数);调用失败的点位 actual=None 计为不正确。"""
+
+    image_id: str
+    file_name: str
+    point_index: int
+    bbox: tuple[float, float, float, float] | None = None
+    expected: str = ""          # 状态:期望状态名;读数:期望读数字符串
+    actual: str | None = None   # 算法返回(经映射的状态名或读数原文);None=调用失败
+    status: str = "ok"          # ok / call_failed / skipped
+    point_class: str = ""       # reading:表计/点位名(分组统计用)
+    tolerance: float | None = None  # 点位级容差(覆盖任务级)
+
+
+def compute_point_metrics(
+    points: list[PointInput],
+    *,
+    task_type: str,
+    tolerance: float = 0.0,
+    class_labels: dict[str, str] | None = None,
+    label_groups: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """点位类指标入口。
+
+    - status:点位准确率 + 分状态统计 + 期望×实际混淆矩阵 + 错点明细;
+      期望与实际双侧经 resolve_prediction_label 归一(与检测口径同一套映射)。
+    - reading:容差内率(|实际-期望| ≤ 容差,点位级覆盖任务级)+ MAE + 最大误差 +
+      超差明细;容差按点位取 point_tolerance ?? tolerance。
+    """
+
+    valid = [point for point in points if point.status != "skipped"]
+    if task_type == "reading":
+        total = correct = parsed = 0
+        abs_errors: list[float] = []
+        over_limit: list[dict] = []
+        wrong_value: list[dict] = []
+        per_meter: dict[str, dict[str, float]] = {}
+        for point in valid:
+            expected = _parse_reading(point.expected)
+            actual = _parse_reading(point.actual)
+            total += 1
+            meter = point.point_class or "(未分类)"
+            row = per_meter.setdefault(meter, {"total": 0, "correct": 0})
+            row["total"] += 1
+            if expected is None:
+                wrong_value.append({"image": point.file_name, "point": point.point_index, "expected": point.expected, "reason": "期望读数不是数值"})
+                continue
+            if actual is None:
+                over_limit.append({
+                    "image": point.file_name, "point": point.point_index, "bbox": list(point.bbox) if point.bbox else None,
+                    "expected": expected, "actual": point.actual, "diff": None,
+                    "tolerance": point.tolerance if point.tolerance is not None else tolerance, "reason": "未返回数值",
+                })
+                continue
+            parsed += 1
+            diff = actual - expected
+            point_tolerance = point.tolerance if point.tolerance is not None else tolerance
+            ok = abs(diff) <= point_tolerance
+            abs_errors.append(abs(diff))
+            if ok:
+                correct += 1
+                row["correct"] += 1
+            else:
+                over_limit.append({
+                    "image": point.file_name, "point": point.point_index, "bbox": list(point.bbox) if point.bbox else None,
+                    "expected": expected, "actual": actual, "diff": round(diff, 4),
+                    "tolerance": point_tolerance, "reason": "超差",
+                })
+        return {
+            "point": {
+                "kind": "reading",
+                "total": total,
+                "parsed": parsed,
+                "correct": correct,
+                "accuracy": round(correct / total, 4) if total else 0.0,
+                "tolerance": tolerance,
+                "mae": round(sum(abs_errors) / len(abs_errors), 4) if abs_errors else None,
+                "max_abs_error": round(max(abs_errors), 4) if abs_errors else None,
+            },
+            "per_class": [
+                {"class": name, "total": int(row["total"]), "correct": int(row["correct"]), "accuracy": round(row["correct"] / row["total"], 4) if row["total"] else 0.0}
+                for name, row in sorted(per_meter.items())
+            ],
+            "error_samples": {"over_limit": over_limit[:200], "invalid": wrong_value[:200]},
+            "iou_basis": None,
+        }
+
+    # status:状态名比对(与检测同一套 id→名称 + 等价组归一)
+    labels = class_labels or {}
+    groups = label_groups or {}
+    confusion: dict[tuple[str, str], int] = {}
+    total = correct = 0
+    wrong: list[dict] = []
+    per_state: dict[str, dict[str, float]] = {}
+    for point in valid:
+        total += 1
+        expected = canonical_label(resolve_prediction_label(point.expected, labels, groups), groups)
+        actual_raw = "(未识别)" if point.actual is None or str(point.actual) == "" else str(point.actual)
+        actual = canonical_label(resolve_prediction_label(actual_raw, labels, groups), groups)
+        row = per_state.setdefault(expected, {"total": 0, "correct": 0})
+        row["total"] += 1
+        confusion[(expected, actual)] = confusion.get((expected, actual), 0) + 1
+        if point.actual is None or str(point.actual) == "":
+            wrong.append({"image": point.file_name, "point": point.point_index, "bbox": list(point.bbox) if point.bbox else None, "expected": expected, "actual": actual, "reason": "调用失败"})
+            continue
+        if expected == actual:
+            correct += 1
+            row["correct"] += 1
+        else:
+            wrong.append({"image": point.file_name, "point": point.point_index, "bbox": list(point.bbox) if point.bbox else None, "expected": expected, "actual": actual, "reason": "状态不符"})
+    classes = sorted({key for pair in confusion for key in pair})
+    return {
+        "point": {
+            "kind": "status",
+            "total": total,
+            "correct": correct,
+            "accuracy": round(correct / total, 4) if total else 0.0,
+        },
+        "per_class": [
+            {"class": name, "total": int(row["total"]), "correct": int(row["correct"]), "accuracy": round(row["correct"] / row["total"], 4) if row["total"] else 0.0}
+            for name, row in sorted(per_state.items())
+        ],
+        "confusion": {"classes": classes, "matrix": [[classes.index(truth), classes.index(actual), count] for (truth, actual), count in sorted(confusion.items())]},
+        "error_samples": {"wrong": wrong[:200]},
+        "iou_basis": None,
+    }
+
+
 def latency_percentiles(latencies: list[float], warmup_discard: int = 3) -> dict[str, float | None]:
     """延迟分位:剔除前 N 张预热后给 mean/p50/p95/max。"""
 

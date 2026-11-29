@@ -237,3 +237,45 @@ def test_metric_image_applies_label_groups() -> None:
     )
     assert [d.label for d in result.detections] == ["class_0,class_1"]
     assert [g.label for g in result.ground_truth] == ["class_0,class_1", "other"]
+
+
+def test_build_point_call_context() -> None:
+    """点位调用上下文:objectId=点位标识、{{type}} 按任务类型映射、回调占位符齐全。"""
+
+    from types import SimpleNamespace
+
+    from app.algorithm_test.service_invoke import build_point_call_context
+
+    dataset = SimpleNamespace(task_type="status")
+    deploy = {"task_type_map": {"status": "light"}}
+    context = build_point_call_context(
+        host="10.20.1.15", test_dataset=dataset, point_id="tann-1",
+        image_url="/AnalyseData/ywa_tmp_x/pt1_tann-1.jpg",
+        deploy_config=deploy, settings=None, port=20011,
+    )
+    assert context["object_id"] == "tann-1"
+    assert context["image_url"] == "/AnalyseData/ywa_tmp_x/pt1_tann-1.jpg"
+    assert context["type"] == "light"
+    assert context["host"] == "10.20.1.15" and context["port"] == "20011"
+    assert len(context["request_id"]) == 32
+
+
+def test_render_point_crop(tmp_path) -> None:
+    """点位裁剪:按框裁出区域;框超界按图像边缘收敛。"""
+
+    import io
+
+    from PIL import Image as PilImage
+
+    from app.algorithm_test.service_invoke import render_point_crop
+    from app.core.storage import Storage
+
+    storage = Storage(tmp_path, tmp_path)
+    target = storage.test_image_path("tds1", "a.jpg")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    PilImage.new("RGB", (100, 60), (200, 30, 30)).save(target, format="JPEG")
+
+    with PilImage.open(io.BytesIO(render_point_crop(storage, "tds1", "a.jpg", (10, 10, 20, 30)))) as region:
+        assert region.size == (20, 30)
+    with PilImage.open(io.BytesIO(render_point_crop(storage, "tds1", "a.jpg", (90, 50, 50, 50)))) as region:
+        assert region.size == (10, 10)

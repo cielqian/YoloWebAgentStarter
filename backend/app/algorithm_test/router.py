@@ -16,6 +16,7 @@ from app.core.models import TestAnnotation, TestClassLabel, TestDataset, TestIma
 from app.algorithm_test import datasets as test_datasets
 from app.algorithm_test import deploy_service
 from app.algorithm_test import expected_annotations as test_annotations
+from app.algorithm_test.metrics import POINT_TASK_TYPES as METRIC_POINT_TASK_TYPES
 from app.algorithm_test.ftp_import import request_cancel as request_import_cancel, run_async_test_import
 from app.algorithm_test.schemas import (
     AlgorithmServiceCreate,
@@ -370,6 +371,137 @@ def remove_service(service_id: str, session: Session = Depends(get_session), set
     deploy_service.delete_service(session, settings, storage, service_id)
 
 
+def _run_point_validate(
+    session: Session,
+    settings: Settings,
+    storage: Storage,
+    service,
+    test_dataset: TestDataset,
+    image: TestImage,
+    ftp_tmp_dir: str,
+    tolerance: float = 0.0,
+) -> ServiceValidateResponse:
+    """点位类试跑:该图全部点位逐个「裁剪 → 上传 → 调用 → 结论比对」。
+
+    状态:实际(经类别映射)与期望状态名比对;读数:|实际-期望| ≤ 容差
+    (点位级 point_tolerance 优先)。detections 的 label 为实际结论,不符时
+    以「实际 (期望:X)」呈现;计数 matched/missed = 正确/错误点位数。
+    """
+
+    import time as _time
+
+    from app.algorithm_test import callback_registry, service_invoke
+    from app.algorithm_test.jsonpath import render_request
+    from app.algorithm_test.metrics import build_label_groups, canonical_label, resolve_prediction_label
+
+    annotations = list(
+        session.scalars(
+            select(TestAnnotation).where(TestAnnotation.test_image_id == image.id).order_by(TestAnnotation.sort_order, TestAnnotation.id)
+        )
+    )
+    class_names = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == test_dataset.id))}
+    label_groups = build_label_groups((service.parse_config or {}).get("type_class_map") or {}, class_names)
+    response_mode = str((service.deploy_config or {}).get("response_mode") or "sync")
+    parse_config = dict(service.parse_config or {})
+    if response_mode == "callback":
+        parse_config["point_mode"] = test_dataset.task_type
+
+    rows: list[dict] = []
+    detections: list[dict] = []
+    url, body, skipped = "", {}, []
+    http_status, response, callback_payload = 200, None, None
+    total_latency = 0.0
+    for point_index, annotation in enumerate(annotations, start=1):
+        bbox = [float(annotation.x or 0), float(annotation.y or 0), float(annotation.width or 0), float(annotation.height or 0)] if annotation.x is not None else None
+        if test_dataset.task_type == "reading":
+            expected = "" if annotation.expected_value is None else str(annotation.expected_value)
+        else:
+            expected = canonical_label(resolve_prediction_label(class_names.get(annotation.test_class_id, ""), class_names, label_groups), label_groups)
+        row = {"expected": expected, "actual": None, "ok": False, "reason": ""}
+        rows.append(row)
+        if bbox is None:
+            row["reason"] = "标注无框"
+            detections.append({"label": "(无框,未调用)", "score": 0.0, "bbox": None, "polygon": None})
+            continue
+        try:
+            crop = service_invoke.render_point_crop(storage, test_dataset.id, image.storage_name, tuple(bbox))
+            point_url = service_invoke.ensure_point_image_on_ftp(settings, ftp_tmp_dir, f"valpt{point_index}_{annotation.id}.jpg", crop)
+        except Exception as exc:  # noqa: BLE001 - 单点位失败不中断其余点位
+            row["reason"] = f"点位图准备失败:{exc.__class__.__name__}"
+            detections.append({"label": "(点位图失败)", "score": 0.0, "bbox": bbox, "polygon": None})
+            continue
+        context = service_invoke.build_point_call_context(
+            host=service.host or "127.0.0.1", test_dataset=test_dataset, point_id=annotation.id,
+            image_url=point_url, deploy_config=service.deploy_config, settings=settings, port=service.port,
+        )
+        url, _headers, body, skipped = render_request(service.request_config, context)
+        request_id = str(context.get("request_id") or "")
+        waiting = response_mode == "callback"
+        if waiting:
+            callback_registry.register_validate(request_id, parse_config)
+        try:
+            started = _time.perf_counter()
+            http_status, latency_ms, response = service_invoke.call_service(service.request_config, context)
+            if http_status >= 400:
+                row["reason"] = f"HTTP {http_status}"
+                detections.append({"label": f"(HTTP {http_status})", "score": 0.0, "bbox": bbox, "polygon": None})
+                continue
+            if waiting:
+                timeout_s = float((service.deploy_config or {}).get("callback_timeout_s") or 120)
+                outcome = callback_registry.wait_validate(request_id, timeout_s)
+                if outcome is None:
+                    row["reason"] = f"回调超时({timeout_s:.0f}s)"
+                    detections.append({"label": "(回调超时)", "score": 0.0, "bbox": bbox, "polygon": None})
+                    continue
+                if outcome.get("error"):
+                    row["reason"] = str(outcome["error"])
+                    detections.append({"label": "(调用失败)", "score": 0.0, "bbox": bbox, "polygon": None})
+                    continue
+                callback_payload = outcome.get("payload")
+                point_detections = outcome.get("detections") or []
+                latency_ms = (_time.perf_counter() - started) * 1000
+            else:
+                point_detections = service_invoke.parse_detections(service.parse_config, response)
+            total_latency += latency_ms or 0.0
+            actual = str(point_detections[0].get("label") or "") if point_detections else ""
+            row["actual"] = actual or None
+            if test_dataset.task_type == "reading":
+                try:
+                    ok = abs(float(actual) - float(expected)) <= (annotation.point_tolerance if annotation.point_tolerance is not None else tolerance)
+                except ValueError:
+                    ok = False
+            else:
+                actual_canonical = canonical_label(resolve_prediction_label(actual, class_names, label_groups), label_groups)
+                ok = bool(actual) and actual_canonical == expected
+                actual = actual_canonical
+            row["ok"] = ok
+            detections.append({
+                "label": actual if ok or not expected else f"{actual or '(无返回)'} (期望:{expected})",
+                "score": float(point_detections[0].get("score") or 0.0) if point_detections else 0.0,
+                "bbox": bbox,
+                "polygon": None,
+            })
+        finally:
+            if waiting:
+                callback_registry.discard_validate(request_id)
+    ok_count = sum(1 for row in rows if row["ok"])
+    total = len(rows)
+    return ServiceValidateResponse(
+        request_url=url,
+        request_body=body,
+        http_status=http_status,
+        latency_ms=round(total_latency / total, 2) if total else 0.0,
+        detections=[ParsedDetection(**item) for item in detections],
+        skipped_placeholders=skipped,
+        matched=ok_count,
+        missed=total - ok_count,
+        false_alarms=0,
+        image_accuracy=round(ok_count / total, 4) if total else 1.0,
+        callback_payload=callback_payload,
+        raw_response=response,
+    )
+
+
 @router.post("/services/{service_id}/validate", response_model=ServiceValidateResponse)
 def validate_service(
     service_id: str,
@@ -399,6 +531,9 @@ def validate_service(
     context: dict = {}
     try:
         service_invoke.ensure_ftp_tmp_dir(settings, ftp_tmp_dir)
+        if (test_dataset.task_type or "detect") in METRIC_POINT_TASK_TYPES:
+            # 点位类(状态/读数):按标注框裁剪点位图逐点调用,value 直接比对
+            return _run_point_validate(session, settings, storage, service, test_dataset, image, ftp_tmp_dir, payload.tolerance)
         service_invoke.ensure_image_on_ftp(settings, storage, image, ftp_dir=ftp_tmp_dir)
         session.commit()
         context = service_invoke.build_call_context(host=service.host or "127.0.0.1", test_dataset=test_dataset, image=image, deploy_config=service.deploy_config, settings=settings, port=service.port)
@@ -549,6 +684,7 @@ def post_task(payload: TestTaskCreate, session: Session = Depends(get_session)):
         confidence=payload.confidence,
         iou=payload.iou,
         warmup_discard=payload.warmup_discard,
+        tolerance=payload.tolerance,
     )
     return TestTaskResponse.model_validate(task)
 
@@ -605,7 +741,10 @@ def list_records(session: Session = Depends(get_session)):
             params=item.params,
             map50=metrics.get("map50"),
             map50_95=metrics.get("map50_95"),
-            top1_accuracy=(metrics.get("classify") or {}).get("top1_accuracy") if isinstance(metrics.get("classify"), dict) else None,
+            top1_accuracy=(
+                ((metrics.get("classify") or {}).get("top1_accuracy") if isinstance(metrics.get("classify"), dict) else None)
+                or ((metrics.get("point") or {}).get("accuracy") if isinstance(metrics.get("point"), dict) else None)
+            ),
             p95_latency_ms=latency.get("p95"),
             created_at=item.created_at,
         ))
@@ -637,7 +776,7 @@ def get_record(record_id: str, session: Session = Depends(get_session)):
 
 @router.get("/records/{record_id}/images-metrics.csv")
 def export_record_image_metrics(record_id: str, request: Request):
-    """逐图指标明细 CSV:每图 gt/pred 计数与 tp/fp/fn、整图准确率(任务 conf/IoU 口径)。"""
+    """逐图/逐点位指标明细 CSV(检测口径:每图 tp/fp/fn;点位口径:每点位期望/实际/判定)。"""
 
     import csv
     import io
@@ -645,7 +784,47 @@ def export_record_image_metrics(record_id: str, request: Request):
     from app.algorithm_test import metrics as metrics_module
     from app.algorithm_test import task_runner
 
-    metric_images, params = task_runner._load_metric_images(request.app.state.database.session_factory, record_id)
+    session_factory = request.app.state.database.session_factory
+    # 点位类(status/reading):逐点位一行,期望/实际/判定/误差
+    dataset = task_runner._record_dataset(session_factory, record_id)
+    if dataset is not None and dataset.task_type in METRIC_POINT_TASK_TYPES:
+        points, params, point_labels, point_groups = task_runner._load_point_records(session_factory, record_id)
+        tolerance = float(params.get("tolerance") or 0.0)
+        buffer = io.StringIO()
+        writer = csv.writer(buffer)
+        writer.writerow(["file_name", "image_id", "point_index", "point_class", "expected", "actual", "ok", "diff", "tolerance", "status"])
+        for point in points:
+            if dataset.task_type == "reading":
+                try:
+                    expected = float(point.expected)
+                except ValueError:
+                    expected = None
+                try:
+                    actual = float(str(point.actual)) if point.actual is not None else None
+                except ValueError:
+                    actual = None
+                if expected is None or actual is None:
+                    ok, diff = False, ""
+                else:
+                    diff = round(actual - expected, 4)
+                    ok = abs(diff) <= (point.tolerance if point.tolerance is not None else tolerance)
+                writer.writerow([point.file_name, point.image_id, point.point_index, point.point_class, point.expected, point.actual if point.actual is not None else "", "1" if ok else "0", diff, point.tolerance if point.tolerance is not None else tolerance, point.status])
+            else:
+                # 状态口径与指标一致:双侧 id→名称 + 等价组归一后比对
+                from app.algorithm_test.metrics import canonical_label, resolve_prediction_label
+
+                expected = canonical_label(resolve_prediction_label(point.expected, point_labels, point_groups), point_groups)
+                actual = canonical_label(resolve_prediction_label(str(point.actual or ""), point_labels, point_groups), point_groups) if point.actual else ""
+                ok = point.status == "ok" and point.actual is not None and actual == expected and actual != ""
+                writer.writerow([point.file_name, point.image_id, point.point_index, point.point_class, expected, actual, "1" if ok else "0", "", "", point.status])
+        content = "﻿" + buffer.getvalue()
+        return Response(
+            content=content,
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f"attachment; filename=record-{record_id}-points.csv"},
+        )
+
+    metric_images, params = task_runner._load_metric_images(session_factory, record_id)
     conf = float(params.get("confidence", 0.25))
     iou = float(params.get("iou", 0.5))
     buffer = io.StringIO()
@@ -814,8 +993,24 @@ def pic_analyse_ret_notify(payload: dict, session: Session = Depends(get_session
     record = session.get(AlgorithmTestRecord, result.record_id)
     task = session.get(AlgorithmTestTask, record.task_id) if record else None
     parse_config = ((task.snapshot or {}).get("parse_config") if task else None) or {}
+    # 点位类任务(status/reading):value 即结论,且预测需合并 pending 行里的点位占位
+    dataset = session.get(TestDataset, task.test_dataset_id) if task else None
+    point_mode = dataset.task_type if dataset is not None and dataset.task_type in METRIC_POINT_TASK_TYPES else ""
+    if point_mode:
+        parse_config = {**parse_config, "point_mode": point_mode}
     try:
         detections = service_invoke.parse_appendix_n_callback(payload, parse_config)
+        if point_mode:
+            # pending 行的 predictions[0] 带点位占位(annotation_id/bbox/point_index),
+            # 与解析出的结论合并——比对与指标按 annotation_id 关联期望值
+            placeholder = dict((result.predictions or [{}])[0])
+            detection = detections[0] if detections else {}
+            placeholder.update({
+                "label": str(detection.get("label") or ""),
+                "score": float(detection.get("score") or 0.0),
+                "value": str(detection.get("value") or ""),
+            })
+            detections = [placeholder]
         result.predictions = detections
         result.status = "ok"
         result.error = None

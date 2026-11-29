@@ -19,6 +19,7 @@ from app.algorithm_test.metrics import (
     DetectionInput,
     GroundTruthInput,
     ImageInput,
+    POINT_TASK_TYPES,
     build_label_groups,
     canonical_label,
     compute_metrics,
@@ -126,6 +127,8 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
     dataset = session.get(TestDataset, record.test_dataset_id)
     if dataset is None:
         raise NotFoundError("test_dataset_not_found", "Test dataset was not found.")
+    if dataset.task_type in POINT_TASK_TYPES:
+        raise ValidationError("point_task_review_unsupported", "点位类任务按点位结论直接比对,不支持 TP/FP 复核。")
     marks = list_review_marks(session, record_id)
     marks_by_result: dict[str, list[AlgorithmTestReviewMark]] = {}
     for mark in marks:

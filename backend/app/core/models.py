@@ -580,7 +580,7 @@ class TestDataset(Base, TimestampMixin):
 
     __tablename__ = "test_datasets"
     __table_args__ = (
-        CheckConstraint("task_type IN ('detect', 'segment', 'obb', 'classify')", name="ck_test_dataset_task_type"),
+        CheckConstraint("task_type IN ('detect', 'segment', 'obb', 'classify', 'status', 'reading')", name="ck_test_dataset_task_type"),
         CheckConstraint("source IN ('local', 'ftp')", name="ck_test_dataset_source"),
         CheckConstraint("status IN ('ready', 'annotating', 'locked')", name="ck_test_dataset_status"),
     )
@@ -677,6 +677,10 @@ class TestAnnotation(Base, TimestampMixin):
     source: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)
     # 整图替换时的输入顺序,保证标注列表/画布渲染顺序稳定(同一 flush 内 created_at 可能相同)
     sort_order: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # 点位读数类(reading)标注:期望读数与点位级容差(缺省用任务级 tolerance);
+    # 状态类(status)标注复用 test_class_id 表达状态名(亮/灭/分/合…)
+    expected_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    point_tolerance: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     image: Mapped[TestImage] = relationship(back_populates="annotations")
     class_label: Mapped[TestClassLabel] = relationship(back_populates="annotations")

@@ -22,9 +22,12 @@ from app.algorithm_test.metrics import (
     DetectionInput,
     GroundTruthInput,
     ImageInput,
+    POINT_TASK_TYPES,
+    PointInput,
     build_label_groups,
     canonical_label,
     compute_metrics,
+    compute_point_metrics,
     latency_percentiles,
     resolve_prediction_label,
 )
@@ -160,6 +163,7 @@ def create_task(
     confidence: float,
     iou: float,
     warmup_discard: int = 3,
+    tolerance: float = 0.0,
 ) -> AlgorithmTestTask:
     service = deploy_service.get_service(session, service_id)
     if service.status != "running":
@@ -169,6 +173,10 @@ def create_task(
         raise NotFoundError("test_dataset_not_found", "Test dataset was not found.")
     if dataset.status == "locked":
         raise ConflictError("test_dataset_locked", "该测试数据集正被其他任务使用。")
+    if dataset.task_type in POINT_TASK_TYPES:
+        has_annotation = session.scalar(select(TestAnnotation.id).where(TestAnnotation.test_dataset_id == test_dataset_id).limit(1))
+        if not has_annotation:
+            raise ValidationError("test_dataset_no_points", "点位类数据集还没有点位标注(框),无法创建测试任务。")
     has_image = session.scalar(select(TestImage.id).where(TestImage.test_dataset_id == test_dataset_id).limit(1))
     if not has_image:
         raise ValidationError("test_dataset_empty", "该测试数据集没有图片。")
@@ -179,7 +187,7 @@ def create_task(
         service_id=service.id,
         test_dataset_id=test_dataset_id,
         status="queued",
-        params={"confidence": confidence, "iou": iou, "warmup_discard": warmup_discard},
+        params={"confidence": confidence, "iou": iou, "warmup_discard": warmup_discard, "tolerance": tolerance},
         snapshot={
             "request_config": service.request_config,
             "parse_config": service.parse_config,
@@ -350,6 +358,12 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
             snapshot = task.snapshot or {}
             deploy_config = snapshot.get("deploy_config") or {}
             response_mode = str(deploy_config.get("response_mode") or "sync")
+            if dataset.task_type in POINT_TASK_TYPES:
+                # 点位类(状态/读数):按标注框裁剪点位图逐点调用,不整图上传
+                latencies.extend(_run_point_image(factory, session, storage, settings, task, dataset, image, record_id, ftp_tmp_dir))
+                task.progress = round((index + 1) * 100.0 / total, 1)
+                session.commit()
+                continue
             # 分发到本次执行的临时目录(每次执行都上传;任务结束整目录删除)
             for attempt in range(3):
                 try:
@@ -467,6 +481,211 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
     return latencies
 
 
+def _run_point_image(
+    factory: sessionmaker[Session],
+    session: Session,
+    storage: Storage,
+    settings: Settings,
+    task: AlgorithmTestTask,
+    dataset: TestDataset,
+    image: TestImage,
+    record_id: str,
+    ftp_tmp_dir: str,
+) -> list[float]:
+    """点位类(status/reading)单图执行:按标注框裁剪点位图,逐点位调用算法。
+
+    附录N 按点位调用(objectId=点位标识、typeList 单一状态类型);每点位一行
+    结果,回调模式的 pending 行 predictions[0] 带点位占位(annotation_id/bbox/
+    point_index),回调路由把解析出的结论合并进来。返回成功点位的延迟列表。
+    """
+
+    from app.algorithm_test import callback_registry
+
+    snapshot = task.snapshot or {}
+    deploy_config = snapshot.get("deploy_config") or {}
+    response_mode = str(deploy_config.get("response_mode") or "sync")
+    annotations = list(
+        session.scalars(
+            select(TestAnnotation).where(TestAnnotation.test_image_id == image.id).order_by(TestAnnotation.sort_order, TestAnnotation.id)
+        )
+    )
+    if not annotations:
+        session.add(AlgorithmTestImageResult(
+            id=new_id("air"), record_id=record_id, test_image_id=image.id,
+            status="skipped", error="no_point_annotations",
+        ))
+        session.commit()
+        return []
+
+    def point_row(**kwargs: Any) -> None:
+        session.add(AlgorithmTestImageResult(id=new_id("air"), record_id=record_id, test_image_id=image.id, **kwargs))
+        session.commit()
+
+    latencies: list[float] = []
+    for point_index, annotation in enumerate(annotations, start=1):
+        placeholder: dict[str, Any] = {
+            "annotation_id": annotation.id,
+            "point_index": point_index,
+            "bbox": [float(annotation.x or 0), float(annotation.y or 0), float(annotation.width or 0), float(annotation.height or 0)],
+            "label": "",
+            "score": 0.0,
+        }
+        if annotation.x is None or annotation.width is None:
+            point_row(status="call_failed", error=f"point_{point_index}_no_bbox", predictions=[dict(placeholder)])
+            continue
+        try:
+            crop = service_invoke.render_point_crop(
+                storage, dataset.id, image.storage_name,
+                (float(annotation.x), float(annotation.y), float(annotation.width or 0), float(annotation.height or 0)),
+            )
+        except Exception as exc:  # noqa: BLE001 - 单点位裁剪失败不中断整图
+            logger.warning("点位 %s 裁剪失败:%s", annotation.id, exc)
+            point_row(status="call_failed", error=f"point_{point_index}_crop_failed", predictions=[dict(placeholder)])
+            continue
+        uploaded = ""
+        for attempt in range(3):
+            try:
+                uploaded = service_invoke.ensure_point_image_on_ftp(settings, ftp_tmp_dir, f"pt{point_index}_{annotation.id}.jpg", crop)
+                break
+            except Exception as exc:  # noqa: BLE001 - FTP 失败重试
+                if attempt == 2:
+                    logger.warning("点位 %s FTP 分发失败:%s", annotation.id, exc)
+        if not uploaded:
+            point_row(status="skipped", error="ftp_upload_failed", predictions=[dict(placeholder)])
+            continue
+        context = service_invoke.build_point_call_context(
+            host=str(snapshot.get("host") or "127.0.0.1"),
+            test_dataset=dataset,
+            point_id=annotation.id,
+            image_url=uploaded,
+            deploy_config=deploy_config,
+            settings=settings,
+            port=snapshot.get("port"),
+        )
+        request_id = context.get("request_id") or ""
+        callback_event = None
+        result_kwargs: dict = {}
+        if response_mode == "callback":
+            callback_event = callback_registry.register(request_id)
+            # 先落 pending 行(带点位占位):回调路由按 request_id 找到并合并结论
+            session.add(AlgorithmTestImageResult(
+                id=new_id("air"), record_id=record_id, test_image_id=image.id,
+                request_id=request_id, status="ok", predictions=[dict(placeholder)],
+            ))
+            session.commit()
+        try:
+            started = time.perf_counter()
+            http_status, latency_ms, _payload = service_invoke.call_service(snapshot.get("request_config") or {}, context)
+            if response_mode == "callback":
+                timeout_seconds = float(deploy_config.get("callback_timeout_s") or 120)
+                if not callback_event.wait(timeout=timeout_seconds):
+                    raise ValidationError("appendix_n_callback_timeout", f"等待分析结果回调超时({timeout_seconds:.0f}s)。")
+                with factory() as check:
+                    refreshed = check.scalar(
+                        select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id)
+                    )
+                    if refreshed is None or refreshed.status != "ok":
+                        error_text = (refreshed.error if refreshed else None) or "回调已到但结果缺失。"
+                        raise ValidationError("appendix_n_callback_failed", error_text)
+                latencies.append((time.perf_counter() - started) * 1000)
+            else:
+                if http_status >= 400:
+                    detections, result_status, error_text = [], "call_failed", f"HTTP {http_status}"
+                else:
+                    detections = service_invoke.parse_detections(snapshot.get("parse_config") or {}, _payload)
+                    result_status, error_text = "ok", None
+                    latencies.append(latency_ms)
+                result_kwargs = {
+                    "status": result_status,
+                    "http_status": http_status,
+                    "error": error_text,
+                    "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
+                    "predictions": detections,
+                }
+        except ValidationError as exc:
+            result_kwargs = {"status": "call_failed", "error": exc.message}
+        finally:
+            if callback_event is not None:
+                callback_registry.discard(request_id)
+        if result_kwargs:
+            if response_mode == "callback":
+                # pending 记录已在回调或超时中更新;仅失败路径补写(保留点位占位)
+                if result_kwargs.get("status") == "call_failed":
+                    with factory() as fix:
+                        pending_row = fix.scalar(
+                            select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.request_id == request_id)
+                        )
+                        if pending_row is not None:
+                            pending_row.status = "call_failed"
+                            pending_row.error = str(result_kwargs.get("error") or "")
+                            fix.commit()
+            else:
+                # 同步:点位调用只有一条结论,解析结果合并点位占位
+                merged = dict(placeholder)
+                if result_kwargs.get("predictions"):
+                    detection = result_kwargs["predictions"][0]
+                    merged.update({"label": str(detection.get("label") or ""), "score": float(detection.get("score") or 0.0)})
+                result_kwargs["predictions"] = [merged]
+                point_row(**result_kwargs)
+    return latencies
+
+
+def _record_dataset(factory: sessionmaker[Session], record_id: str) -> TestDataset | None:
+    """记录所属的测试数据集(记录不存在返回 None,由调用方决定 404 语义)。"""
+
+    with factory() as session:
+        record = session.get(AlgorithmTestRecord, record_id)
+        return session.get(TestDataset, record.test_dataset_id) if record else None
+
+
+def _load_point_records(factory: sessionmaker[Session], record_id: str) -> tuple[list[PointInput], dict, dict[str, str], dict[str, str]]:
+    """装载点位类记录的比对输入:每点位一行结果,期望值按 annotation_id 关联标注。
+
+    返回 (points, 任务参数, class_labels, label_groups);指标计算与逐点明细
+    导出共用。记录不存在时抛 NotFoundError。
+    """
+
+    with factory() as session:
+        record = session.get(AlgorithmTestRecord, record_id)
+        if record is None:
+            raise NotFoundError("algorithm_test_record_not_found", "Test record was not found.")
+        task = session.get(AlgorithmTestTask, record.task_id)
+        dataset = session.get(TestDataset, record.test_dataset_id)
+        class_labels = {item.id: item.name for item in session.scalars(select(TestClassLabel).where(TestClassLabel.test_dataset_id == dataset.id))}
+        type_class_map = ((task.snapshot or {}).get("parse_config") or {}).get("type_class_map") or {} if task else {}
+        label_groups = build_label_groups(type_class_map, class_labels)
+        annotations = {item.id: item for item in session.scalars(select(TestAnnotation).where(TestAnnotation.test_dataset_id == dataset.id))}
+        points: list[PointInput] = []
+        for result in session.scalars(select(AlgorithmTestImageResult).where(AlgorithmTestImageResult.record_id == record_id)):
+            predictions = result.predictions or []
+            if not predictions:
+                continue  # 整图 skipped(无点位标注)不产生点位
+            image = session.get(TestImage, result.test_image_id)
+            file_name = image.file_name if image else (result.test_image_id or "")
+            prediction = predictions[0]
+            annotation = annotations.get(str(prediction.get("annotation_id") or ""))
+            if annotation is None:
+                continue  # 关联不上期望值(旧数据/异常),跳过
+            if dataset.task_type == "reading":
+                expected = "" if annotation.expected_value is None else str(annotation.expected_value)
+            else:
+                expected = class_labels.get(annotation.test_class_id, "")
+            bbox = prediction.get("bbox")
+            points.append(PointInput(
+                image_id=result.test_image_id,
+                file_name=file_name,
+                point_index=int(prediction.get("point_index") or 0),
+                bbox=tuple(bbox) if bbox else None,
+                expected=expected,
+                actual=str(prediction.get("label")) if result.status == "ok" and prediction.get("label") != "" else None,
+                status="ok" if result.status == "ok" else "call_failed",
+                point_class=class_labels.get(annotation.test_class_id, ""),
+                tolerance=annotation.point_tolerance,
+            ))
+        params = (task.params or {}) if task else {}
+        return points, params, class_labels, label_groups
+
+
 def _load_metric_images(factory: sessionmaker[Session], record_id: str) -> tuple[list[ImageInput], dict]:
     """装载一次记录的比对输入(预测 vs 标注 → 纯数据 ImageInput)与任务参数。
 
@@ -495,6 +714,28 @@ def _load_metric_images(factory: sessionmaker[Session], record_id: str) -> tuple
 
 
 def _compute_record_metrics(factory: sessionmaker[Session], record_id: str, latencies: list[float]) -> None:
+    with factory() as session:
+        record = session.get(AlgorithmTestRecord, record_id)
+        if record is None:
+            return
+        dataset = session.get(TestDataset, record.test_dataset_id)
+    if dataset is not None and dataset.task_type in POINT_TASK_TYPES:
+        # 点位类:状态/读数口径(无 IoU 匹配,value 直接比对)
+        points, params, class_labels, label_groups = _load_point_records(factory, record_id)
+        with factory() as session:
+            record = session.get(AlgorithmTestRecord, record_id)
+            if record is None:
+                return
+            record.metrics_auto = compute_point_metrics(
+                points,
+                task_type=dataset.task_type,
+                tolerance=float(params.get("tolerance") or 0.0),
+                class_labels=class_labels,
+                label_groups=label_groups,
+            )
+            record.latency_stats = latency_percentiles(latencies, warmup_discard=int(params.get("warmup_discard", 3)))
+            session.commit()
+        return
     metric_images, params = _load_metric_images(factory, record_id)
     with factory() as session:
         record = session.get(AlgorithmTestRecord, record_id)

@@ -33,6 +33,8 @@ def _response(annotation: TestAnnotation) -> TestAnnotationResponse:
         polygon=polygon,
         obb=obb,
         difficult=annotation.difficult,
+        expected_value=annotation.expected_value,
+        point_tolerance=annotation.point_tolerance,
         source=annotation.source,
         created_at=annotation.created_at,
         updated_at=annotation.updated_at,
@@ -70,7 +72,9 @@ def replace_test_annotations(
     require_editable(session, test_dataset_id)
     image = get_test_image_in_dataset(session, test_dataset_id, image_id)
     dataset = get_test_dataset(session, test_dataset_id)
-    expected_type = annotation_type_for(dataset.task_type)
+    # 点位类(状态/读数)标注 = 框 + 类别(状态名/表计名);读数另带期望值与可选容差
+    point_kind = dataset.task_type in ("status", "reading")
+    expected_type = "bbox" if point_kind else annotation_type_for(dataset.task_type)
     if expected_type == "classify" and len(items) > 1:
         raise ValidationError("test_classify_multiple", "Classification test datasets allow exactly one expected class per image.")
     class_ids = set(
@@ -85,6 +89,10 @@ def replace_test_annotations(
             )
         if item.class_id not in class_ids:
             raise ValidationError("test_class_not_in_dataset", "Annotation class does not belong to this test dataset.")
+        if point_kind and item.bbox is None:
+            raise ValidationError("test_point_annotation_bbox_required", "点位类标注必须画框(点位区域,调用时按框裁剪)。")
+        if dataset.task_type == "reading" and item.expected_value is None:
+            raise ValidationError("test_reading_expected_value_required", "读数类标注必须填写期望读数。")
         _validate_input(item, image.width, image.height)
         created.append(
             TestAnnotation(
@@ -102,6 +110,8 @@ def replace_test_annotations(
                 difficult=item.difficult,
                 source="manual",
                 sort_order=sort_order,
+                expected_value=item.expected_value,
+                point_tolerance=item.point_tolerance,
             )
         )
     session.execute(delete(TestAnnotation).where(TestAnnotation.test_image_id == image.id))
