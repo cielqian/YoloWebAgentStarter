@@ -67,13 +67,13 @@ function testAnnotationToAnnotation(item: TestAnnotation): Annotation {
   return { ...item, dataset_id: item.test_dataset_id, keypoints: null, source: "manual" } as Annotation;
 }
 
+// 测试数据集任务类型只保留升压站巡检与安防两类场景;
+// 旧数据集若是 segment/obb 仍可打开标注与查看(taskLabel 回退原文),只是不再新建
 const TASK_TYPE_OPTIONS: Array<{ value: TestTaskType; label: string }> = [
-  { value: "detect", label: "目标检测" },
-  { value: "classify", label: "图像分类" },
-  { value: "segment", label: "语义分割" },
-  { value: "obb", label: "旋转框检测" },
-  { value: "status", label: "状态识别(点位)" },
-  { value: "reading", label: "读数识别(点位)" },
+  { value: "detect", label: "目标检测(安防)" },
+  { value: "classify", label: "图像分类(整图判别)" },
+  { value: "status", label: "状态识别(巡检点位)" },
+  { value: "reading", label: "读数识别(巡检点位)" },
 ];
 
 const PURPOSE_OPTIONS: Array<{ value: TestPurposeTag; label: string }> = [
