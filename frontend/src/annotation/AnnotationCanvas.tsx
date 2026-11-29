@@ -16,6 +16,9 @@ export type AnnotationDraft = {
   obb?: OBB;
   /** pose 关键点 [x, y, v]，绝对像素；长度与数据集 kpt_count 一致。 */
   keypoints?: [number, number, number][];
+  /** 算法测试读数类(reading)标注:期望读数与点位级容差;画布不渲染,仅随保存透传。 */
+  expected_value?: number | null;
+  point_tolerance?: number | null;
   source: "manual" | "imported" | "sam" | "auto";
 };
 

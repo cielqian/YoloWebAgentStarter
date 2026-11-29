@@ -180,6 +180,9 @@ export interface Annotation {
   /** pose 关键点 [x, y, v]，绝对像素，v 0=未标注 1=遮挡 2=可见。 */
   keypoints: [number, number, number][] | null;
   source: "manual" | "imported" | "sam" | "auto";
+  /** 算法测试读数类(reading)标注:期望读数与点位级容差;其余任务类型为空。 */
+  expected_value?: number | null;
+  point_tolerance?: number | null;
   created_at: string;
   updated_at: string;
 }
@@ -419,7 +422,7 @@ export interface ImageNeighbors {
 // ---------------------------------------------------------------------------
 
 /** 算法测试不支持 OCR/pose,任务类型限定四类。 */
-export type TestTaskType = "detect" | "segment" | "obb" | "classify";
+export type TestTaskType = "detect" | "segment" | "obb" | "classify" | "status" | "reading";
 export type TestPurposeTag = "regression" | "augment" | "hard" | "acceptance";
 
 export const TEST_PURPOSE_LABELS: Record<TestPurposeTag, string> = {
@@ -502,6 +505,9 @@ export interface TestAnnotation {
   polygon: [number, number][] | null;
   obb: OBB | null;
   difficult: boolean;
+  /** 读数类(reading)标注:期望读数与点位级容差(覆盖任务级)。 */
+  expected_value?: number | null;
+  point_tolerance?: number | null;
   source: string;
   created_at: string;
   updated_at: string;
@@ -667,15 +673,25 @@ export interface TestRecordDetail extends TestRecordSummary {
     };
     /** 检测混淆矩阵:行=真实类别(+背景),列=预测类别(+背景);背景列=漏检,背景行=误检 */
     confusion?: { classes: string[]; matrix: number[][] };
+    /** 点位类任务(status/reading)指标:value 直接比对,无 IoU 匹配 */
+    point?: {
+      kind: "status" | "reading";
+      total: number; correct: number; accuracy: number;
+      parsed?: number; tolerance?: number; mae?: number | null; max_abs_error?: number | null;
+    };
     /** 按 GT 面积分段(COCO 口径 small/medium/large)的 point 指标 */
     by_area?: Array<{ bucket: string; support: number; tp: number; fp: number; fn: number; precision: number; recall: number }>;
     /** P-R 曲线数据(任务 IoU 阈值,按类别) */
     pr_curve?: Record<string, { n_gt: number; points: Array<{ conf: number; precision: number; recall: number; tp: number; fp: number }> }>;
     error_samples?: {
-      missed: Array<{ image: string; gt_class: string }>;
-      false_positive: Array<{ image: string; pred_class: string; score: number }>;
-      wrong_class: Array<{ image: string; gt_class: string }>;
-      low_confidence: Array<{ image: string; gt_class: string }>;
+      missed?: Array<{ image: string; gt_class: string }>;
+      false_positive?: Array<{ image: string; pred_class: string; score: number }>;
+      wrong_class?: Array<{ image: string; gt_class: string }>;
+      low_confidence?: Array<{ image: string; gt_class: string }>;
+      /** 点位类:状态错点 / 读数超差 / 期望值非法 */
+      wrong?: Array<{ image: string; point: number; expected: string; actual: string | null; reason: string }>;
+      over_limit?: Array<{ image: string; point: number; expected: number; actual: number | null; diff: number | null; tolerance: number; reason: string }>;
+      invalid?: Array<{ image: string; point: number; expected: string; reason: string }>;
     };
   };
   latency_stats: { mean: number | null; p50: number | null; p95: number | null; max: number | null; warmup_discarded: number; samples: number } | null;

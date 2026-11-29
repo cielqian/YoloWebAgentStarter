@@ -72,6 +72,8 @@ const TASK_TYPE_OPTIONS: Array<{ value: TestTaskType; label: string }> = [
   { value: "classify", label: "图像分类" },
   { value: "segment", label: "语义分割" },
   { value: "obb", label: "旋转框检测" },
+  { value: "status", label: "状态识别(点位)" },
+  { value: "reading", label: "读数识别(点位)" },
 ];
 
 const PURPOSE_OPTIONS: Array<{ value: TestPurposeTag; label: string }> = [

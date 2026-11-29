@@ -99,6 +99,7 @@ export function TestTaskView() {
         confidence: values.confidence ?? 0.25,
         iou: values.iou ?? 0.5,
         warmup_discard: values.warmup_discard ?? 3,
+        tolerance: values.tolerance ?? 0,
       });
       setCreateOpen(false);
       form.resetFields();
@@ -260,6 +261,13 @@ export function TestTaskView() {
             <Form.Item name="iou" label="IoU 阈值"><InputNumber min={0} max={1} step={0.05} style={{ width: "100%" }} /></Form.Item>
             <Form.Item name="warmup_discard" label="预热剔除(张)" tooltip="前 N 张含模型加载预热,不计入延迟分位"><InputNumber min={0} max={100} style={{ width: "100%" }} /></Form.Item>
           </Flex>
+          <Form.Item noStyle shouldUpdate={(prev, next) => prev.test_dataset_id !== next.test_dataset_id}>
+            {({ getFieldValue }) => datasets.find((item) => item.id === getFieldValue("test_dataset_id"))?.task_type === "reading" ? (
+              <Form.Item name="tolerance" label="读数容差(绝对值)" initialValue={0} tooltip="|算法读数 − 期望读数| ≤ 容差判正确;标注里可按点位单独设置容差覆盖此值">
+                <InputNumber min={0} step={0.1} style={{ width: "100%" }} placeholder="0" />
+              </Form.Item>
+            ) : null}
+          </Form.Item>
         </Form>
       </Modal>
 
@@ -319,15 +327,23 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
         />
         <Space size={8}>
           <a href={apiUrl(`/api/algorithm-test/records/${record.id}/images-metrics.csv`)} download>
-            <AntdButton size="small">导出逐图明细</AntdButton>
+            <AntdButton size="small">{metrics.point ? "导出逐点位明细" : "导出逐图明细"}</AntdButton>
           </a>
-          <AntdButton type="primary" size="small" disabled={busy} onClick={onFinishReview}>完成复核</AntdButton>
+          {!metrics.point && <AntdButton type="primary" size="small" disabled={busy} onClick={onFinishReview}>完成复核</AntdButton>}
         </Space>
       </Flex>
       {record.error_message && <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={record.error_message} />}
       <Card size="small" style={{ marginBottom: 12 }}>
         <Flex wrap gap={24}>
-          {metrics.classify ? (
+          {metrics.point ? (
+            <>
+              <Statistic title={metrics.point.kind === "reading" ? "容差内率" : "点位准确率"} value={((metrics.point.accuracy ?? 0) * 100).toFixed(1)} suffix="%" />
+              <Statistic title="正确 / 点位总数" value={`${metrics.point.correct} / ${metrics.point.total}`} />
+              {metrics.point.kind === "reading" && metrics.point.mae != null && <Statistic title="MAE" value={metrics.point.mae} precision={4} />}
+              {metrics.point.kind === "reading" && metrics.point.max_abs_error != null && <Statistic title="最大绝对误差" value={metrics.point.max_abs_error} precision={4} />}
+              {metrics.point.kind === "reading" && metrics.point.tolerance != null && <Statistic title="任务容差" value={metrics.point.tolerance} precision={4} />}
+            </>
+          ) : metrics.classify ? (
             <Statistic title="Top-1 准确率" value={((metrics.classify.top1_accuracy ?? 0) * 100).toFixed(1)} suffix="%" />
           ) : (
             <Statistic title="mAP50" value={metrics.map50 ?? "—"} precision={3} />
@@ -358,7 +374,23 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
           </div>
         </Card>
       )}
-      {metrics.per_class && metrics.per_class.length > 0 && (
+      {metrics.point && (metrics.per_class?.length ?? 0) > 0 && (
+        <Card size="small" title={metrics.point.kind === "reading" ? "分表计指标" : "分状态指标"} style={{ marginBottom: 12 }}>
+          <Table
+            size="small"
+            rowKey="class"
+            pagination={false}
+            dataSource={(metrics.per_class ?? []) as unknown as Array<{ class: string; total: number; correct: number; accuracy: number }>}
+            columns={[
+              { title: metrics.point.kind === "reading" ? "表计/点位" : "期望状态", dataIndex: "class", key: "class" },
+              { title: "点位数", dataIndex: "total", key: "total", width: 90 },
+              { title: "正确", dataIndex: "correct", key: "correct", width: 80 },
+              { title: "准确率", key: "accuracy", width: 100, render: (_, row) => `${(row.accuracy * 100).toFixed(1)}%` },
+            ]}
+          />
+        </Card>
+      )}
+      {!metrics.point && metrics.per_class && metrics.per_class.length > 0 && (
         <Card size="small" title="分类别指标" style={{ marginBottom: 12 }}>
           <Table
             size="small"
@@ -377,7 +409,26 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
           />
         </Card>
       )}
-      {metrics.confusion && !metrics.classify && (
+      {metrics.point?.kind === "status" && metrics.confusion && (
+        <Card size="small" title="期望 × 实际混淆(点位)" style={{ marginBottom: 12 }}>
+          <Typography.Text type="secondary" style={{ fontSize: 12 }}>行 = 期望状态,列 = 实际结论;非对角即状态判错,(未识别)= 调用失败。</Typography.Text>
+          <div style={{ display: "grid", gridTemplateColumns: `auto repeat(${metrics.confusion.classes.length}, minmax(64, 1fr))`, gap: 4, fontSize: 12, marginTop: 8 }}>
+            <span />
+            {metrics.confusion.classes.map((name) => <Typography.Text key={name} style={{ fontSize: 11 }}>{name}</Typography.Text>)}
+            {metrics.confusion.classes.map((truthName, rowIndex) => (
+              <>
+                <Typography.Text key={truthName} style={{ fontSize: 11 }}>{truthName}</Typography.Text>
+                {metrics.confusion!.classes.map((predName, colIndex) => {
+                  const count = (metrics.confusion!.matrix as unknown as number[][]).filter(([t, p, c]) => metrics.confusion!.classes[t] === truthName && metrics.confusion!.classes[p] === predName).reduce((sum, entry) => sum + (entry[2] || 0), 0);
+                  const diagonal = rowIndex === colIndex;
+                  return <span key={`${truthName}-${predName}`} style={{ background: count ? (diagonal ? "#f6ffed" : "#fff1f0") : "#fafafa", padding: "2px 6px", borderRadius: 4, textAlign: "center" }}>{count || ""}</span>;
+                })}
+              </>
+            ))}
+          </div>
+        </Card>
+      )}
+      {metrics.confusion && !metrics.classify && !metrics.point && (
         <Card size="small" title="混淆矩阵" style={{ marginBottom: 12 }}>
           <Typography.Text type="secondary" style={{ fontSize: 12 }}>真实(行) → 预测(列);背景列 = 漏检,背景行 = 误检。类别无关 IoU 匹配,非对角即错类。</Typography.Text>
           <div style={{ display: "grid", gridTemplateColumns: `auto repeat(${metrics.confusion.classes.length}, minmax(56, 1fr))`, gap: 4, fontSize: 12, marginTop: 8 }}>
@@ -415,14 +466,38 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
           />
         </Card>
       )}
-      {metrics.error_samples && (
+      {metrics.point && metrics.error_samples && (
+        <Card size="small" title="错点明细" style={{ marginBottom: 12 }}>
+          <Space direction="vertical" size={4} style={{ width: "100%" }}>
+            {(metrics.error_samples.over_limit ?? []).slice(0, 10).map((item, index) => (
+              <Typography.Text key={`over-${index}`} type="secondary" style={{ fontSize: 12 }}>
+                <AntdTag color="red">超差</AntdTag>{item.image} #{item.point} 期望 {item.expected} · 实际 {item.actual ?? "—"}{item.diff != null ? ` · 差 ${item.diff}` : ""}(容差 {item.tolerance},{item.reason})
+              </Typography.Text>
+            ))}
+            {(metrics.error_samples.wrong ?? []).slice(0, 10).map((item, index) => (
+              <Typography.Text key={`wrong-${index}`} type="secondary" style={{ fontSize: 12 }}>
+                <AntdTag color="purple">状态错</AntdTag>{item.image} #{item.point} 期望 {item.expected} · 实际 {item.actual ?? "—"}({item.reason})
+              </Typography.Text>
+            ))}
+            {(metrics.error_samples.invalid ?? []).slice(0, 10).map((item, index) => (
+              <Typography.Text key={`invalid-${index}`} type="secondary" style={{ fontSize: 12 }}>
+                <AntdTag color="gold">标注非法</AntdTag>{item.image} #{item.point} 期望「{item.expected}」{item.reason}
+              </Typography.Text>
+            ))}
+            {!(metrics.error_samples.over_limit?.length || metrics.error_samples.wrong?.length || metrics.error_samples.invalid?.length) && (
+              <Typography.Text type="secondary">全部点位判定正确。</Typography.Text>
+            )}
+          </Space>
+        </Card>
+      )}
+      {!metrics.point && metrics.error_samples && (
         <Card size="small" title="错误样本" style={{ marginBottom: 12 }}>
           <Space direction="vertical" size={4} style={{ width: "100%" }}>
             {([
-              ["漏检", metrics.error_samples.missed, "orange"],
-              ["误检", metrics.error_samples.false_positive, "red"],
-              ["错类", metrics.error_samples.wrong_class, "purple"],
-              ["低置信度", metrics.error_samples.low_confidence, "gold"],
+              ["漏检", metrics.error_samples.missed ?? [], "orange"],
+              ["误检", metrics.error_samples.false_positive ?? [], "red"],
+              ["错类", metrics.error_samples.wrong_class ?? [], "purple"],
+              ["低置信度", metrics.error_samples.low_confidence ?? [], "gold"],
             ] as const).filter(([, list]) => list.length > 0).map(([label, list, color]) => (
               <div key={label}>
                 <AntdTag color={color}>{label} {list.length}</AntdTag>
@@ -431,7 +506,7 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
                 </Typography.Text>
               </div>
             ))}
-            {!metrics.error_samples.missed.length && !metrics.error_samples.false_positive.length && !metrics.error_samples.wrong_class.length && !metrics.error_samples.low_confidence.length && (
+            {!(metrics.error_samples.missed?.length || metrics.error_samples.false_positive?.length || metrics.error_samples.wrong_class?.length || metrics.error_samples.low_confidence?.length) && (
               <Typography.Text type="secondary">无错误样本。</Typography.Text>
             )}
           </Space>

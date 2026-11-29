@@ -513,7 +513,7 @@ export const api = {
   deleteDeployNode: (nodeId: string) => request<void>(`/api/algorithm-test/deploy/nodes/${nodeId}`, { method: "DELETE" }),
   testDeployNode: (url: string, token: string) =>
     request<TrainingNodeTestResult>("/api/algorithm-test/deploy/nodes/test", json({ url, token })),
-  createTestTask: (payload: { name: string; service_id: string; test_dataset_id: string; confidence: number; iou: number; warmup_discard?: number }) =>
+  createTestTask: (payload: { name: string; service_id: string; test_dataset_id: string; confidence: number; iou: number; warmup_discard?: number; tolerance?: number }) =>
     request<TestTask>("/api/algorithm-test/tasks", json(payload)),
   listTestTasks: (status?: string) => request<TestTask[]>(`/api/algorithm-test/tasks${status ? `?status=${status}` : ""}`),
   getTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}`),
