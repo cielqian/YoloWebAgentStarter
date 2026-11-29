@@ -238,6 +238,30 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(document.body.textContent).toContain("预检未通过:端口被占用");
   });
 
+  it("复制:以现有服务预填向导,按新建提交(名称加后缀,不改原服务)", async () => {
+    apiMocks.listDeployNodeImages.mockResolvedValue({ images: [] });
+    apiMocks.precheckAlgorithmService.mockResolvedValue({ ok: true, issues: [], port: 20011 });
+    apiMocks.createAlgorithmService.mockResolvedValue({ ...service, id: "asvc-2" });
+    render();
+    await act(async () => {});
+    clickByText("复制");
+    await act(async () => {});
+    expect(document.body.textContent).toContain("复制新建算法服务");
+    clickByText("下一步:调用与解析");
+    await act(async () => {});
+    clickByText("开始部署");
+    await act(async () => {});
+    expect(apiMocks.updateAlgorithmService).not.toHaveBeenCalled();
+    expect(apiMocks.createAlgorithmService).toHaveBeenCalled();
+    const payload = apiMocks.createAlgorithmService.mock.calls[0][0];
+    expect(payload.name).toBe("crack-detect-v3-副本");
+    expect(payload.algo_name).toBe("blade_crack");
+    // 新建走新容器:容器名留空由后端生成;其余配置沿用源服务
+    expect(payload.deploy_config.container_name).toBe("");
+    expect(payload.deploy_config.start_cmd).toBe("uvicorn app:app");
+    expect(payload.parse_config.root_path).toBe("$.detections[*]");
+  });
+
   it("新增向导:算法服务名缺失时开始部署弹回第一步且不调预检", async () => {
     apiMocks.listDeployNodeImages.mockResolvedValue({ images: [{ name: "pytorch:2.3.1", id: "img1", size: "2.3GB" }] });
     render();

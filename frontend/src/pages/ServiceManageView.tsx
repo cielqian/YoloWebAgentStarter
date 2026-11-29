@@ -96,6 +96,8 @@ export function ServiceManageView() {
   const [notice, setNotice] = useState("");
   const [wizardOpen, setWizardOpen] = useState(false);
   const [editing, setEditing] = useState<AlgorithmService | null>(null);
+  // 复制新建:以现有服务配置预填向导,但按新建提交(新容器、新记录)
+  const [copySource, setCopySource] = useState<AlgorithmService | null>(null);
   const [updateOpen, setUpdateOpen] = useState(false);
   const [updateResult, setUpdateResult] = useState<{ status: string; message: string; algorithm_path: string } | null>(null);
   // 详情抽屉:配置 / 部署日志(平台侧组包上传启动异常) / 容器日志(agent 侧 stdout)三个页签
@@ -245,6 +247,7 @@ export function ServiceManageView() {
         <Space size={4}>
           <AntdButton type="link" size="small" onClick={() => openDetail(item, "config")}>详情</AntdButton>
           <AntdButton type="link" size="small" disabled={busy || item.status === "creating" || item.status === "starting" || item.status === "deleting"} onClick={() => { setEditing(item); setWizardOpen(true); void refreshNodes(); }}>编辑</AntdButton>
+          <AntdButton type="link" size="small" disabled={busy} onClick={() => { setCopySource(item); setWizardOpen(true); void refreshNodes(); }}>复制</AntdButton>
           <AntdButton type="link" size="small" disabled={busy || (item.status !== "running" && item.status !== "stopped" && item.status !== "failed")} onClick={() => void toggleService(item)}>
             {item.status === "running" ? "停止" : "启动"}
           </AntdButton>
@@ -295,11 +298,12 @@ export function ServiceManageView() {
       <CreateServiceWizard
         open={wizardOpen}
         editing={editing}
+        copySource={copySource}
         nodes={nodes}
         busy={busy}
-        onClose={() => { setWizardOpen(false); setEditing(null); }}
-        onCreated={async () => { setWizardOpen(false); setEditing(null); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
-        onSaved={async () => { setWizardOpen(false); setEditing(null); await refresh(); setNotice("服务已保存;若容器参数变化,重新部署在后台执行。"); }}
+        onClose={() => { setWizardOpen(false); setEditing(null); setCopySource(null); }}
+        onCreated={async () => { setWizardOpen(false); setEditing(null); setCopySource(null); await refresh(); setNotice("服务创建成功,部署在后台执行,状态见列表。"); }}
+        onSaved={async () => { setWizardOpen(false); setEditing(null); setCopySource(null); await refresh(); setNotice("服务已保存;若容器参数变化,重新部署在后台执行。"); }}
         onNotify={setNotice}
         onError={setError}
       />
@@ -421,9 +425,10 @@ function ServiceConfigPanel({ service, nodes }: { service: AlgorithmService; nod
   );
 }
 
-function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, onSaved, onNotify, onError }: {
+function CreateServiceWizard({ open, editing, copySource, nodes, busy, onClose, onCreated, onSaved, onNotify, onError }: {
   open: boolean;
   editing: AlgorithmService | null;
+  copySource: AlgorithmService | null;
   nodes: DeployNode[];
   busy: boolean;
   onClose: () => void;
@@ -457,17 +462,18 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
       form.resetFields();
       return;
     }
-    // 编辑模式:用服务现有配置回填表单
-    if (editing) {
-      const rc = editing.request_config || ({} as AlgorithmService["request_config"]);
-      const pc = editing.parse_config || ({} as AlgorithmService["parse_config"]);
-      const dc = editing.deploy_config || ({} as AlgorithmService["deploy_config"]);
+    // 编辑/复制模式:用服务现有配置回填表单(复制=新建,名称加后缀)
+    const source = editing ?? copySource;
+    if (source) {
+      const rc = source.request_config || ({} as AlgorithmService["request_config"]);
+      const pc = source.parse_config || ({} as AlgorithmService["parse_config"]);
+      const dc = source.deploy_config || ({} as AlgorithmService["deploy_config"]);
       form.setFieldsValue({
-        name: editing.name,
-        algo_name: editing.algo_name ?? "",
-        node_id: editing.node_id,
+        name: editing ? source.name : `${source.name}-副本`,
+        algo_name: source.algo_name ?? "",
+        node_id: source.node_id,
         base_image: dc.base_image ?? "",
-        host_port: editing.port ?? dc.host_port ?? null,
+        host_port: editing ? (source.port ?? dc.host_port ?? null) : (dc.host_port ?? null),
         container_port: dc.container_port ?? 20012,
         start_cmd: dc.start_cmd ?? "",
         model_target_dir: dc.model_target_dir ?? "",
@@ -487,19 +493,19 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
         type_class_map: Object.entries(pc.type_class_map ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
         env_template: Object.entries(dc.env ?? {}).map(([key, value]) => `${key}=${value}`).join("\n"),
       });
-      // 服务返回样例随服务保存:编辑时回填(没存过用默认样例)
+      // 服务返回样例随服务保存:编辑/复制时回填(没存过用默认样例)
       setSampleResponse(String(pc.sample_response ?? "") || DEFAULT_SAMPLE_RESPONSE);
       lastUrlDefault.current = String(rc.url_template || URL_TEMPLATE_DEFAULT);
-      if (editing.node_id) {
+      if (source.node_id) {
         setNodeImages([]);
         setImagesLoading(true);
-        api.listDeployNodeImages(editing.node_id)
+        api.listDeployNodeImages(source.node_id)
           .then((result) => setNodeImages(result.images || []))
           .catch(() => setNodeImages([]))
           .finally(() => setImagesLoading(false));
       }
     }
-  }, [open, editing, form]);
+  }, [open, editing, copySource, form]);
 
   const runPrecheck = async () => {
     setPrecheckBusy(true);
@@ -631,8 +637,8 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
         network: (values.network || "").trim(),
         response_mode: values.response_mode ?? "sync",
         callback_timeout_s: values.callback_timeout_s ?? 120,
-        // 向导不编辑该映射,编辑时沿用原值
-        task_type_map: editing?.deploy_config?.task_type_map ?? {},
+        // 向导不编辑该映射,编辑/复制时沿用原值
+        task_type_map: editing?.deploy_config?.task_type_map ?? copySource?.deploy_config?.task_type_map ?? {},
         env,
       };
       if (editing) {
@@ -739,7 +745,7 @@ function CreateServiceWizard({ open, editing, nodes, busy, onClose, onCreated, o
 
   return (
     <Modal
-      title={editing ? "编辑算法服务" : "新增算法服务"}
+      title={editing ? "编辑算法服务" : copySource ? "复制新建算法服务" : "新增算法服务"}
       open={open}
       onCancel={onClose}
       width={800}
