@@ -607,12 +607,21 @@ def merge_yolo_into_dataset(
                 raise ValidationError("pose_shape_missing", "数据集未配置关键点骨架，且压缩包无法推断 kpt_shape。")
 
         existing_classes = {item.name: item for item in session.scalars(select(ClassLabel).where(ClassLabel.dataset_id == dataset.id))}
+        # 类别翻译(数据集按 names 序号重命名类名)后,再合并的压缩包里还是原名:
+        # 名称匹配不到时按序号回退——序号是类别翻译的映射键,也是数据集类别的稳定身份,
+        # 复用已有类别而不是再建一套,否则同一类别会出现「翻译名 + 原名」两套
+        existing_by_index = {item.class_index: item for item in existing_classes.values()}
+        mapped_by_index: dict[int, str] = {}
         next_index = session.scalar(select(func.max(ClassLabel.class_index)).where(ClassLabel.dataset_id == dataset.id))
         next_index = (next_index if next_index is not None else -1) + 1
         class_ids: dict[int, str] = {}
         created_classes = 0
         for index, name in enumerate(names):
             existing = existing_classes.get(name)
+            if existing is None:
+                existing = existing_by_index.get(index)
+                if existing is not None:
+                    mapped_by_index[index] = name
             if existing is not None:
                 class_ids[index] = existing.id
                 continue
@@ -715,6 +724,7 @@ def merge_yolo_into_dataset(
             "imported_images": imported_images,
             "imported_annotations": imported_annotations,
             "created_classes": created_classes,
+            "mapped_by_index_classes": len(mapped_by_index),
             "skipped_images": skipped_images,
             "split_counts": split_counts,
         }
