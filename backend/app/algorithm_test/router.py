@@ -713,6 +713,12 @@ def cancel_task(task_id: str, session: Session = Depends(get_session)):
     return TestTaskResponse.model_validate(task_runner.cancel_task(session, task_id))
 
 
+@router.delete("/tasks/{task_id}", status_code=204, response_class=Response, response_model=None)
+def delete_task(task_id: str, session: Session = Depends(get_session)):
+    """删除终态任务:测试记录/每图结果/复核标记随外键级联清理;执行中任务需先取消。"""
+    task_runner.delete_task(session, task_id)
+
+
 @router.post("/tasks/{task_id}/rerun", status_code=201)
 def rerun_task(task_id: str, session: Session = Depends(get_session)):
     from app.algorithm_test.schemas import TestTaskResponse

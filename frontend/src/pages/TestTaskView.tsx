@@ -9,6 +9,7 @@ import {
   Input as AntdInput,
   InputNumber,
   Modal,
+  Popconfirm,
   Progress,
   Segmented,
   Select as AntdSelect,
@@ -159,13 +160,25 @@ export function TestTaskView() {
       );
     } },
     { title: "创建时间", key: "created", width: 140, render: (_, item) => new Date(item.created_at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) },
-    { title: "操作", key: "actions", width: 160, render: (_, item) => (
+    { title: "操作", key: "actions", width: 200, render: (_, item) => (
       <Space size={4}>
         {["queued", "preparing", "running", "computing"].includes(item.status) && (
           <AntdButton type="link" size="small" danger disabled={busy} onClick={() => void run(async () => { await api.cancelTestTask(item.id); await refresh(); setNotice("任务已取消。"); })}>取消</AntdButton>
         )}
         {item.status !== "queued" && (
           <AntdButton type="link" size="small" disabled={busy} onClick={() => void run(async () => { await api.rerunTestTask(item.id); await refresh(); setNotice("已按原参数创建重跑任务。"); })}>重跑</AntdButton>
+        )}
+        {["completed", "failed", "canceled"].includes(item.status) && (
+          <Popconfirm
+            title={`删除任务「${item.name}」？`}
+            description="其测试记录、每图结果与复核标记会一并删除,不可恢复。"
+            okText="删除"
+            okButtonProps={{ danger: true }}
+            cancelText="取消"
+            onConfirm={() => void run(async () => { await api.deleteTestTask(item.id); await refresh(); setNotice("任务及其记录已删除。"); })}
+          >
+            <AntdButton type="link" size="small" danger disabled={busy}>删除</AntdButton>
+          </Popconfirm>
         )}
       </Space>
     ) },

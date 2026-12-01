@@ -224,6 +224,18 @@ def cancel_task(session: Session, task_id: str) -> AlgorithmTestTask:
     return task
 
 
+def delete_task(session: Session, task_id: str) -> None:
+    """删除终态任务及其全部记录:级联清理测试记录/每图结果/复核标记。
+
+    排队/执行中的任务不允许删除(先取消),避免执行线程写已删除的行。
+    """
+    task = get_task(session, task_id)
+    if task.status not in TERMINAL_STATUSES:
+        raise ValidationError("algorithm_test_task_active", "任务还在排队或执行中,请先取消再删除。")
+    session.delete(task)
+    session.commit()
+
+
 def rerun_task(session: Session, task_id: str) -> AlgorithmTestTask:
     source = get_task(session, task_id)
     params = source.params or {}

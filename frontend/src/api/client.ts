@@ -520,6 +520,7 @@ export const api = {
   listTestTasks: (status?: string) => request<TestTask[]>(`/api/algorithm-test/tasks${status ? `?status=${status}` : ""}`),
   getTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}`),
   cancelTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}/cancel`, json({})),
+  deleteTestTask: (taskId: string) => request<void>(`/api/algorithm-test/tasks/${taskId}`, { method: "DELETE" }),
   rerunTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}/rerun`, json({})),
   listTestRecords: () => request<TestRecordSummary[]>("/api/algorithm-test/records"),
   getTestRecord: (recordId: string) => request<TestRecordDetail>(`/api/algorithm-test/records/${recordId}`),

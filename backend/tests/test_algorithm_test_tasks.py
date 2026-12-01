@@ -162,6 +162,38 @@ def test_task_with_call_failures_records_and_completes(client: TestClient, monke
     assert record["latency_stats"]["samples"] == 2
 
 
+def test_delete_task_removes_records_and_refuses_active(client: TestClient, monkeypatch) -> None:
+    """删除终态任务:记录/每图结果级联清理;排队中的任务拒绝删除。"""
+    _seed(client)
+    calls: list[float] = []
+    _patch_invocation(monkeypatch, calls)
+
+    task_id = client.post("/api/algorithm-test/tasks", json={
+        "name": "待删除", "service_id": "asvc1", "test_dataset_id": "tds1",
+    }).json()["id"]
+    _wait_status(client, task_id, {"completed", "failed"})
+    record_id = client.get("/api/algorithm-test/records").json()[0]["id"]
+
+    deleted = client.delete(f"/api/algorithm-test/tasks/{task_id}")
+    assert deleted.status_code == 204, deleted.text
+    assert client.get(f"/api/algorithm-test/tasks/{task_id}").status_code == 404
+    # 记录与每图结果随之清理
+    assert all(item["task_id"] != task_id for item in client.get("/api/algorithm-test/records").json())
+    assert client.get(f"/api/algorithm-test/records/{record_id}").status_code == 404
+    # 重复删除 → 404
+    assert client.delete(f"/api/algorithm-test/tasks/{task_id}").status_code == 404
+
+    # 排队中的任务不允许直接删除
+    monkeypatch.setattr("app.algorithm_test.task_runner.ensure_scheduler", lambda: None)
+    queued_id = client.post("/api/algorithm-test/tasks", json={
+        "name": "排队中", "service_id": "asvc1", "test_dataset_id": "tds1",
+    }).json()["id"]
+    refused = client.delete(f"/api/algorithm-test/tasks/{queued_id}")
+    assert refused.status_code == 422
+    assert "先取消" in refused.json()["error"]["message"]
+    assert client.get(f"/api/algorithm-test/tasks/{queued_id}").status_code == 200
+
+
 def test_cancel_queued_task(client: TestClient, monkeypatch) -> None:
     _seed(client)
     # 占住服务:先建一个慢任务(每次调用 sleep 由 fail 不引起,直接靠调度间隙)
