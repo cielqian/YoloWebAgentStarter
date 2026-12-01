@@ -11,6 +11,7 @@ import {
   InputNumber,
   Modal,
   Popconfirm,
+  Segmented,
   Select as AntdSelect,
   Space,
   Spin,
@@ -108,6 +109,9 @@ export function ServiceManageView() {
   const [detailLoading, setDetailLoading] = useState(false);
   const [validateTarget, setValidateTarget] = useState<AlgorithmService>();
   const [testDatasets, setTestDatasets] = useState<TestDataset[]>([]);
+  // 服务列表查询:关键字(服务名/算法名/地址)+ 运行状态筛选
+  const [serviceKeyword, setServiceKeyword] = useState("");
+  const [statusFilter, setStatusFilter] = useState("all");
 
   const run = useCallback(async (action: () => Promise<void>) => {
     setBusy(true);
@@ -195,6 +199,14 @@ export function ServiceManageView() {
     setTestDatasets(items);
   };
 
+  /** 服务列表查询结果:状态筛选 + 名称/算法名/接口地址 模糊匹配。 */
+  const visibleServices = services.filter((item) => {
+    if (statusFilter !== "all" && item.status !== statusFilter) return false;
+    const text = serviceKeyword.trim().toLowerCase();
+    if (!text) return true;
+    return `${item.name} ${item.algo_name ?? ""} ${item.host ?? ""} ${item.port ?? ""}`.toLowerCase().includes(text);
+  });
+
   const columns: TableProps<AlgorithmService>["columns"] = [
     {
       title: "服务名称",
@@ -275,13 +287,32 @@ export function ServiceManageView() {
     <>
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
-      <div style={{ marginBottom: 16, display: "flex", justifyContent: "space-between" }}>
-        <Space>
-          <Typography.Text type="secondary">共 {services.length} 个服务 · {nodes.filter((node) => node.status === "online" && node.services_supported).length} 个节点可用</Typography.Text>
+      <div style={{ marginBottom: 12, display: "flex", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+        <Space wrap>
+          <AntdInput.Search
+            placeholder="搜索服务名 / 算法名 / 接口地址"
+            style={{ width: 260 }}
+            allowClear
+            onChange={(event) => setServiceKeyword(event.target.value)}
+            onSearch={(value) => setServiceKeyword(value)}
+          />
+          <Segmented
+            value={statusFilter}
+            onChange={(value) => setStatusFilter(String(value))}
+            options={[
+              { value: "all", label: "全部" },
+              { value: "running", label: "运行中" },
+              { value: "stopped", label: "已停止" },
+              { value: "failed", label: "失败" },
+            ]}
+          />
+        </Space>
+        <Space wrap>
+          <Typography.Text type="secondary">共 {visibleServices.length}/{services.length} 个服务 · {nodes.filter((node) => node.status === "online" && node.services_supported).length} 个节点可用</Typography.Text>
           <AntdButton size="small" icon={<ReloadOutlined />} disabled={busy} onClick={() => void refreshNodes()}>刷新节点</AntdButton>
           <AntdButton size="small" disabled={busy} onClick={() => { setUpdateOpen(true); setUpdateResult(null); }}>算法更新(附录N)</AntdButton>
+          <AntdButton type="primary" disabled={busy} onClick={() => { setWizardOpen(true); void refreshNodes(); }}>新增服务</AntdButton>
         </Space>
-        <AntdButton type="primary" disabled={busy} onClick={() => { setWizardOpen(true); void refreshNodes(); }}>新增服务</AntdButton>
       </div>
       {nodes.some((node) => node.status === "offline") && (
         <Alert type="warning" showIcon style={{ marginBottom: 12 }} title={`有 ${nodes.filter((node) => node.status === "offline").length} 个节点离线或版本过旧(需 compute-agent v0.5.0+,支持 /services)。`} />
@@ -289,10 +320,10 @@ export function ServiceManageView() {
       <Table<AlgorithmService>
         rowKey="id"
         columns={columns}
-        dataSource={services}
+        dataSource={visibleServices}
         loading={busy && !services.length}
         pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
-        locale={{ emptyText: "还没有算法服务,点击「新增服务」从模型部署" }}
+        locale={{ emptyText: serviceKeyword || statusFilter !== "all" ? "没有符合条件的服务" : "还没有算法服务,点击「新增服务」从模型部署" }}
       />
 
       <CreateServiceWizard
@@ -805,6 +836,8 @@ function CreateServiceWizard({ open, editing, copySource, nodes, busy, onClose, 
               <AntdSelect
                 placeholder={onlineNodes.length ? "选择节点" : "没有可用节点(需在线且 agent ≥ v0.5.1)"}
                 disabled={!onlineNodes.length}
+                showSearch
+                optionFilterProp="label"
                 options={onlineNodes.map((node) => ({ value: node.id, label: `${node.name} · ${node.url}` }))}
               />
             </Form.Item>
@@ -1128,6 +1161,8 @@ function ValidateModal({ service, testDatasets, onClose }: { service: AlgorithmS
           placeholder="选择测试数据集"
           value={datasetId}
           onChange={(value) => { setDatasetId(value); setResult(null); }}
+          showSearch
+          optionFilterProp="label"
           options={testDatasets.map((item) => ({ value: item.id, label: `${item.name}(${item.image_count} 张)` }))}
         />
         <AntdSelect
@@ -1136,6 +1171,8 @@ function ValidateModal({ service, testDatasets, onClose }: { service: AlgorithmS
           value={imageId}
           onChange={setImageId}
           disabled={!images.length}
+          showSearch
+          optionFilterProp="label"
           options={images.map((item) => ({ value: item.id, label: item.file_name }))}
         />
       </Flex>
@@ -1227,6 +1264,8 @@ function AlgorithmUpdateModal({ open, models, busy, onClose, onResult, onError, 
           <AntdSelect
             placeholder={models.length ? "选择模型" : "没有可用的 ONNX/OM 模型"}
             disabled={!models.length}
+            showSearch
+            optionFilterProp="label"
             options={models.map((model) => ({ value: model.id, label: `${model.name} · ${model.version} · ${model.format.toUpperCase()}` }))}
           />
         </Form.Item>

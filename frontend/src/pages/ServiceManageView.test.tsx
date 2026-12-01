@@ -135,6 +135,44 @@ describe("ServiceManageView 算法服务管理", () => {
     expect(container!.textContent).toContain("1 个节点可用");
   });
 
+  it("服务列表查询:关键字与状态筛选", async () => {
+    apiMocks.listAlgorithmServices.mockResolvedValue([
+      service,
+      { ...service, id: "asvc-2", name: "xdwcr-安防", algo_name: "xdwcr", status: "stopped" },
+      { ...service, id: "asvc-3", name: "light-识别", algo_name: "light", status: "failed" },
+    ]);
+    render();
+    await act(async () => {});
+    let text = container!.textContent ?? "";
+    expect(text).toContain("共 3/3 个服务");
+
+    // 关键字按名称/算法名模糊匹配(输入即筛选)
+    const search = document.body.querySelector<HTMLInputElement>("input[placeholder='搜索服务名 / 算法名 / 接口地址']");
+    expect(search).toBeTruthy();
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    setter.call(search!, "xdwcr");
+    act(() => { search!.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => {});
+    text = container!.textContent ?? "";
+    expect(text).toContain("xdwcr-安防");
+    expect(text).not.toContain("crack-detect-v3");
+    expect(text).toContain("共 1/3 个服务");
+
+    // 清空关键字后按状态筛选:运行中只剩 crack 服务
+    setter.call(search!, "");
+    act(() => { search!.dispatchEvent(new Event("input", { bubbles: true })); });
+    await act(async () => {});
+    expect(container!.textContent).toContain("共 3/3 个服务");
+    const running = Array.from(container!.querySelectorAll(".ant-segmented-item")).find((item) => (item.textContent ?? "").includes("运行中")) as HTMLElement | undefined;
+    expect(running).toBeTruthy();
+    act(() => { running!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    text = container!.textContent ?? "";
+    expect(text).toContain("crack-detect-v3");
+    expect(text).not.toContain("xdwcr-安防");
+    expect(text).toContain("共 1/3 个服务");
+  });
+
   it("离线节点提示告警", async () => {
     render();
     await act(async () => {});
