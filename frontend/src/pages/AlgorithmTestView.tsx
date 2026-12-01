@@ -117,9 +117,6 @@ const SECTION_META: Record<"datasets" | "services" | "tasks" | "dashboard", { ti
  */
 export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
   const [section, setSection] = useState<"datasets" | "services" | "tasks" | "dashboard">("datasets");
-  // 看板「详情」跳转:切到测试任务分区并打开指定记录
-  const [pendingRecordId, setPendingRecordId] = useState("");
-  const consumePendingRecord = useCallback(() => setPendingRecordId(""), []);
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [mode, setMode] = useState<PageMode>({ kind: "list" });
   const [busy, setBusy] = useState(false);
@@ -500,9 +497,9 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       {section === "services" ? (
         <ServiceManageView />
       ) : section === "tasks" ? (
-        <TestTaskView initialRecordId={pendingRecordId} onInitialRecordConsumed={consumePendingRecord} />
+        <TestTaskView />
       ) : section === "dashboard" ? (
-        <MetricsDashboardView onOpenRecord={(recordId) => { setPendingRecordId(recordId); setSection("tasks"); }} />
+        <MetricsDashboardView />
       ) : (
       <>
 

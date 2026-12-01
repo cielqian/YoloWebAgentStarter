@@ -4,7 +4,6 @@ import {
   Card,
   Input as AntdInput,
   Segmented,
-  Select as AntdSelect,
   Space,
   Table,
   Tag as AntdTag,
@@ -13,6 +12,7 @@ import {
 } from "antd";
 import { api } from "../api/client";
 import { Toast } from "../components/Toast";
+import { RecordDetailDrawer } from "./RecordDetailDrawer";
 import type { MetricsDashboardRow } from "../types";
 
 const TASK_TYPE_LABELS: Record<string, string> = {
@@ -26,12 +26,14 @@ const percent = (value: number | null | undefined) => (value == null ? "—" : `
 const plain = (value: number | null | undefined) => (value == null ? "—" : value);
 
 /** 算法指标看板:所有 算法服务 × 测试数据集 组合的当前(最新一次测试)指标,支持查询。 */
-export function MetricsDashboardView({ onOpenRecord }: { onOpenRecord: (recordId: string) => void }) {
+export function MetricsDashboardView() {
   const [rows, setRows] = useState<MetricsDashboardRow[]>([]);
   const [keyword, setKeyword] = useState("");
   const [taskType, setTaskType] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [detailTarget, setDetailTarget] = useState<{ recordId: string; title: string } | null>(null);
 
   const refresh = useCallback(async (q: string, type: string) => {
     setBusy(true);
@@ -73,13 +75,17 @@ export function MetricsDashboardView({ onOpenRecord }: { onOpenRecord: (recordId
     { title: "P95 延迟", key: "p95", width: 96, render: (_, item) => item.p95_latency_ms != null ? `${item.p95_latency_ms} ms` : "—" },
     { title: "最近测试", key: "created", width: 140, render: (_, item) => new Date(item.created_at).toLocaleString("zh-CN", { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }) },
     { title: "操作", key: "actions", width: 90, render: (_, item) => (
-      <AntdButton type="link" size="small" disabled={busy} onClick={() => onOpenRecord(item.record_id)}>详情</AntdButton>
+      <AntdButton type="link" size="small" disabled={busy} onClick={() => setDetailTarget({
+        recordId: item.record_id,
+        title: `算法指标 · ${item.service_name || item.service_id}(${item.test_dataset_name})`,
+      })}>详情</AntdButton>
     ) },
   ];
 
   return (
     <div>
       <Toast kind="error" message={error} onClose={() => setError("")} />
+      <Toast kind="success" message={notice} onClose={() => setNotice("")} />
       <Card size="small" style={{ marginBottom: 12 }}>
         <Space size={12} wrap>
           <AntdInput.Search
@@ -111,6 +117,12 @@ export function MetricsDashboardView({ onOpenRecord }: { onOpenRecord: (recordId
         locale={{ emptyText: "还没有测试记录" }}
         scroll={{ x: 1420 }}
         size="small"
+      />
+      <RecordDetailDrawer
+        recordId={detailTarget?.recordId ?? null}
+        title={detailTarget?.title}
+        onClose={() => setDetailTarget(null)}
+        onNotice={setNotice}
       />
     </div>
   );

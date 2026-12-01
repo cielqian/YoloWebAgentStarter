@@ -49,7 +49,12 @@ const row = {
   created_at: "2026-12-01T10:00:00Z",
 };
 
-const apiMocks = vi.hoisted(() => ({ getMetricsDashboard: vi.fn() }));
+const apiMocks = vi.hoisted(() => ({
+  getMetricsDashboard: vi.fn(),
+  getTestRecord: vi.fn(),
+  getTestRecordImages: vi.fn(),
+  getReviewImageDetail: vi.fn(),
+}));
 vi.mock("../api/client", () => ({ api: apiMocks, apiUrl: (path: string) => path }));
 
 let container: HTMLElement | null = null;
@@ -58,6 +63,23 @@ let root: Root | null = null;
 beforeEach(() => {
   vi.clearAllMocks();
   apiMocks.getMetricsDashboard.mockResolvedValue([row]);
+  apiMocks.getTestRecord.mockResolvedValue({
+    id: "arec-1",
+    model_name: "yolo11n-crack",
+    model_version: "v3",
+    test_dataset_name: "test1",
+    metrics_auto: {
+      overall: { precision: 0.9, recall: 0.8, f1: 0.85, tp: 9, fp: 1, fn: 2, image_accuracy: 0.6 },
+      map50: 1.0,
+      map50_95: 0.62,
+      per_class: [{ class: "裂缝", support: 11, map50: 1.0, map50_95: 0.62, precision: 0.9, recall: 0.8, f1: 0.85 }],
+      error_samples: { missed: [], false_positive: [], wrong_class: [], low_confidence: [] },
+    },
+    metrics_reviewed: null,
+    latency_stats: { mean: 200, p50: 190, p95: 210.5, max: 300, warmup_discarded: 3, samples: 12 },
+    error_message: null,
+  });
+  apiMocks.getTestRecordImages.mockResolvedValue({ items: [], total: 0, offset: 0 });
 });
 
 afterEach(async () => {
@@ -67,12 +89,11 @@ afterEach(async () => {
   root = null;
 });
 
-function render(onOpenRecord: (recordId: string) => void = vi.fn()) {
+function render() {
   container = document.createElement("div");
   document.body.appendChild(container);
   root = createRoot(container);
-  act(() => { root!.render(<MetricsDashboardView onOpenRecord={onOpenRecord} />); });
-  return onOpenRecord;
+  act(() => { root!.render(<MetricsDashboardView />); });
 }
 
 describe("MetricsDashboardView 算法指标看板", () => {
@@ -86,12 +107,19 @@ describe("MetricsDashboardView 算法指标看板", () => {
     expect(document.body.textContent).toContain("测试 3 次");
   });
 
-  it("详情回调携带记录 id", async () => {
-    const onOpenRecord = render();
+  it("点击详情原地打开记录抽屉,不离开看板", async () => {
+    render();
     await act(async () => {});
     const detail = Array.from(document.body.querySelectorAll("button")).find((item) => (item.textContent ?? "").includes("详情"));
     expect(detail).toBeTruthy();
     act(() => { detail!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
-    expect(onOpenRecord).toHaveBeenCalledWith("arec-1");
+    await act(async () => {});
+    expect(apiMocks.getTestRecord).toHaveBeenCalledWith("arec-1");
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("算法指标 · 人员倒地检测(test1)"); // 抽屉标题
+    expect(text).toContain("mAP50-95");
+    expect(text).toContain("完成复核");
+    // 看板列表仍在(未跳转)
+    expect(text).toContain("共 1 个组合");
   });
 });
