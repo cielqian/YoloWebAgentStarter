@@ -371,7 +371,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
 
   if (detailModel) {
     return (
-      <main className="models-layout models-workspace-page">
+      <main className="models-layout models-workspace-page view-fill">
         {error && <Toast kind="error" message={error} onClose={() => setError("")} />}
         {notice && <Toast kind="success" message={notice} onClose={() => setNotice("")} />}
         {onAskAgent ? <AntdButton onClick={() => onAskAgent(detailModel)}>询问智能体：此模型</AntdButton> : null}
@@ -401,7 +401,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
 
   if (!models.length && !datasets.length) {
     return (
-      <main className="models-layout models-workspace-page">
+      <main className="models-layout models-workspace-page view-fill">
         {error && <Toast kind="error" message={error} onClose={() => setError("")} />}
         <header className="models-page-header">
           <div>
@@ -482,7 +482,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
   ];
 
   return (
-    <main className="models-layout models-workspace-page">
+    <main className="models-layout models-workspace-page view-fill">
       <header className="models-page-header">
         <div className="models-page-header-main">
           <div>
@@ -600,7 +600,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
           </div>
         </section>
       ) : (
-        <section className="models-library-section models-version-pane">
+        <section className="models-library-section models-version-pane fill-col">
           <Flex justify="space-between" align="flex-start" gap={16} wrap="wrap" style={{ marginBottom: 14 }}>
             <div>
               <Typography.Title level={5} style={{ margin: 0 }}>{datasetName(drillDataset)} · {drillVersion != null ? `v${drillVersion}` : "未指定版本"}</Typography.Title>
@@ -624,6 +624,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
             </Space>
           </Flex>
 
+          <div className="scroll-fill" style={{ display: "grid", gap: 14, alignContent: "start" }}>
           {FORMAT_SECTIONS.map(({ format, title, hint }) => {
             const list = selectedModels.filter((model) => model.format === format);
             return (
@@ -655,6 +656,7 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
               </section>
             );
           })}
+          </div>
         </section>
       )}
 

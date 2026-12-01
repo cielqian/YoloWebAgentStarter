@@ -399,7 +399,7 @@ export function TrainingView({
   };
 
   return (
-    <main className="training-layout training-workspace-page">
+    <main className="training-layout training-workspace-page view-fill">
       <header className="training-page-header">
         <div className="training-page-header-main">
           <div>
@@ -455,7 +455,7 @@ export function TrainingView({
       )}
 
       {mode === "list" ? (
-        <div className="training-record-page">
+        <div className="training-record-page scroll-fill">
           <TrainingTaskList
             tasks={tasks}
             datasets={datasets}
@@ -486,7 +486,7 @@ export function TrainingView({
           />
         </div>
       ) : activeDataset ? (
-        <div className="training-dataset-grid">
+        <div className="training-dataset-grid scroll-fill">
           <div className="training-dataset-main training-workspace">
             <TrainingConfigPanel
               datasets={datasets}

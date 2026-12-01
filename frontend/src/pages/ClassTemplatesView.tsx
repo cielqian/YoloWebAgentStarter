@@ -48,7 +48,7 @@ function formatTime(value: string): string {
 
 export function ClassTemplatesView() {
   return (
-    <main className="class-library-page">
+    <main className="class-library-page view-fill">
 
       <Tabs
         defaultActiveKey="classes"
@@ -146,7 +146,7 @@ function ClassLibraryPanel() {
       ) : !templates.length ? (
         <Card>类别库还是空的。先在这里沉淀常用类别，标注时即可一键导入数据集，不必每个数据集重复录入。</Card>
       ) : (
-        <Flex wrap gap={12} align="stretch">
+        <Flex wrap gap={12} align="stretch" className="scroll-fill" style={{ marginBottom: 16, alignContent: "flex-start" }}>
           {templates.map((item) => (
             <Card
               key={item.id}
@@ -319,11 +319,13 @@ function TagLibraryPanel() {
       </Flex>
       <Table<TagTemplate>
         rowKey="id"
+        className="fill-table"
         columns={columns}
         dataSource={tags}
         loading={loading}
         pagination={false}
         size="middle"
+        scroll={{ y: 1 }}
         locale={{ emptyText: "标签库还是空的。新增标签(如“光线=强/弱”)后,数据源打标界面会直接使用。" }}
       />
 
@@ -439,11 +441,13 @@ function MaterialTypePanel() {
       </Flex>
       <Table<MaterialType>
         rowKey="id"
+        className="fill-table"
         columns={columns}
         dataSource={types}
         loading={loading}
         pagination={false}
         size="middle"
+        scroll={{ y: 1 }}
         locale={{ emptyText: "素材类型库还是空的。新增类型（如“可见光图片 / 红外视频”）后，数据源即可多选打标。" }}
       />
       <Modal

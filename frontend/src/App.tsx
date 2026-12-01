@@ -1032,8 +1032,8 @@ export function DatasetHome(props: {
     } },
   ];
 
-  return <main className="dataset-home-page">
-    <section className="dataset-overview">
+  return <main className="dataset-home-page view-fill">
+    <section className="dataset-overview fill-col">
       <Flex justify="flex-end" gap={8} style={{ marginBottom: 12 }}>
         <AntdInput.Search
           placeholder="搜索数据集名称…"
@@ -1048,9 +1048,11 @@ export function DatasetHome(props: {
       </Flex>
       <Table<Dataset>
         rowKey="id"
+        className="fill-table"
         columns={datasetColumns}
         dataSource={visibleDatasets}
         loading={props.busy}
+        scroll={{ y: 1 }}
         pagination={{
           showSizeChanger: false,
           showTotal: (total) => `共 ${total} 个`,

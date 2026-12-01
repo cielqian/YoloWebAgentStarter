@@ -474,12 +474,12 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
   ];
 
   return (
-    <main className="panel workspace-panel" style={{ padding: 20 }}>
+    <main className="panel workspace-panel view-fill" style={{ padding: 20 }}>
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
       {uploadProgress && <UploadProgressToast label="上传测试图片" progress={uploadProgress.progress} />}
       {/* 模块级导航常驻:任意分区下都可一键切回其它分区(antd 页头布局) */}
-      <header style={{ marginBottom: 16 }}>
+      <header style={{ marginBottom: 16, flex: "0 0 auto" }}>
         <Segmented
           value={section}
           onChange={(value) => setSection(value as "datasets" | "services" | "tasks" | "dashboard")}
@@ -514,10 +514,12 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       </div>
       <Table<TestDataset>
         rowKey="id"
+        className="fill-table"
         columns={columns}
         dataSource={datasets}
         loading={busy && !datasets.length}
         pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+        scroll={{ y: 1 }}
         locale={{ emptyText: "还没有测试数据集，点击右上角「新建数据集」开始" }}
       />
 

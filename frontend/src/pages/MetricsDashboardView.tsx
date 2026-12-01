@@ -83,7 +83,7 @@ export function MetricsDashboardView() {
   ];
 
   return (
-    <div>
+    <div className="fill-col">
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
       <Card size="small" style={{ marginBottom: 12 }}>
@@ -110,12 +110,13 @@ export function MetricsDashboardView() {
       </Card>
       <Table<MetricsDashboardRow>
         rowKey={(item) => `${item.service_id}:${item.test_dataset_id}`}
+        className="fill-table"
         columns={columns}
         dataSource={rows}
         loading={busy}
         pagination={{ pageSize: 20, showSizeChanger: false, hideOnSinglePage: true }}
         locale={{ emptyText: "还没有测试记录" }}
-        scroll={{ x: 1420 }}
+        scroll={{ x: 1420, y: 1 }}
         size="small"
       />
       <RecordDetailDrawer

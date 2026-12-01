@@ -187,13 +187,15 @@ export function DataSourceView() {
   ];
 
   return (
-    <main className="source-page">
+    <main className="source-page view-fill">
       {active ? (
-        <DataSourceDetail
-          dataset={active}
-          onChanged={() => void load(true)}
-          onBack={() => setActiveId(undefined)}
-        />
+        <div className="scroll-fill">
+          <DataSourceDetail
+            dataset={active}
+            onChanged={() => void load(true)}
+            onBack={() => setActiveId(undefined)}
+          />
+        </div>
       ) : (
         <>
           {error ? <Alert type="error" showIcon closable title={error} style={{ marginBottom: 12 }} /> : null}
@@ -206,15 +208,17 @@ export function DataSourceView() {
             />
             {boardOpen ? <Typography.Text type="secondary">每个素材类型与全部标签的素材数量汇总</Typography.Text> : null}
           </Flex>
-          {boardOpen ? <SourceStatsBoard /> : null}
+          {boardOpen ? <div className="scroll-fill"><SourceStatsBoard /></div> : null}
           {!boardOpen && (loading ? (
             <Typography.Paragraph type="secondary">正在加载数据集…</Typography.Paragraph>
           ) : datasets.length ? (
             <Table<SourceDataset>
               rowKey="id"
+              className="fill-table"
               columns={columns}
               dataSource={datasets}
               loading={loading}
+              scroll={{ y: 1 }}
               pagination={{
                 showSizeChanger: false,
                 showTotal: (total) => `共 ${total} 个`,

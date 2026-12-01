@@ -114,7 +114,7 @@ export function FtpView() {
   const entries = result?.entries ?? [];
 
   return (
-    <main className="ftp-page">
+    <main className="ftp-page view-fill">
       <header className="ftp-head">
         <div>
           <span className="eyebrow">FTP MANAGER</span>
@@ -124,7 +124,7 @@ export function FtpView() {
       </header>
       <Toast kind="error" message={error} onClose={() => setError("")} />
       <Toast kind="success" message={notice} onClose={() => setNotice("")} />
-      <section className="panel ftp-browser">
+      <section className="panel ftp-browser fill-col">
         <div className="ftp-toolbar">
           <div className="header-actions ftp-toolbar-actions">
             <input ref={fileInputRef} type="file" multiple hidden onChange={(event) => void upload(event.target.files)} />
@@ -141,6 +141,7 @@ export function FtpView() {
             })}
           </nav>
         </div>
+        <div className="scroll-fill">
         {loading ? (
           <p className="muted">正在读取目录…</p>
         ) : (
@@ -170,6 +171,7 @@ export function FtpView() {
             </tbody>
           </table>
         )}
+        </div>
       </section>
 
       {mkdirOpen && (

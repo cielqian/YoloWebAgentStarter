@@ -246,10 +246,10 @@ describe("TestTaskView 测试任务", () => {
     act(() => { recordTab!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => {});
     const clickRowCheckbox = (row: number) => {
+      // 只取数据行的复选框(scroll.y 启用后表体首行是列宽测量行,也带一个 checkbox)
       const inputs = Array.from(container!.querySelectorAll("input[type='checkbox']")) as HTMLInputElement[];
-      // 第一个是表头全选框,行复选框从 1 开始;jsdom 原生 click 会翻转 checked 并派发事件
-      const input = inputs[row + 1];
-      act(() => { input.click(); });
+      const rowInputs = inputs.filter((input) => input.closest("tr")?.classList.contains("ant-table-row"));
+      act(() => { rowInputs[row].click(); });
     };
     clickRowCheckbox(0);
     await act(async () => {});

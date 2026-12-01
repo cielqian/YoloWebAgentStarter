@@ -191,7 +191,7 @@ export function TestTaskView() {
               <div style={{ marginBottom: 12, display: "flex", justifyContent: "flex-end" }}>
                 <AntdButton type="primary" disabled={busy} onClick={() => setCreateOpen(true)}>创建测试任务</AntdButton>
               </div>
-              <Table<TestTask> rowKey="id" columns={taskColumns} dataSource={tasks} pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }} locale={{ emptyText: "还没有任务" }} />
+              <Table<TestTask> rowKey="id" className="fill-table" columns={taskColumns} dataSource={tasks} pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }} scroll={{ y: 1 }} locale={{ emptyText: "还没有任务" }} />
             </>
           ) },
           { key: "records", label: `记录 (${records.length})`, children: (
@@ -202,9 +202,11 @@ export function TestTaskView() {
               </div>
               <Table<TestRecordSummary>
                 rowKey="id"
+                className="fill-table"
                 columns={recordColumns}
                 dataSource={records}
                 pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+                scroll={{ y: 1 }}
                 locale={{ emptyText: "还没有测试记录" }}
                 rowSelection={{
                   selectedRowKeys: selectedRecordIds,

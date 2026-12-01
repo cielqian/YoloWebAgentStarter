@@ -319,10 +319,12 @@ export function ServiceManageView() {
       )}
       <Table<AlgorithmService>
         rowKey="id"
+        className="fill-table"
         columns={columns}
         dataSource={visibleServices}
         loading={busy && !services.length}
         pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
+        scroll={{ y: 1 }}
         locale={{ emptyText: serviceKeyword || statusFilter !== "all" ? "没有符合条件的服务" : "还没有算法服务,点击「新增服务」从模型部署" }}
       />
 

@@ -57,8 +57,8 @@ const clickButton = async (label: string | RegExp) => {
   await act(async () => {});
 };
 
-/** antd Table 行 */
-const tableRows = () => Array.from(document.body.querySelectorAll(".ant-table-tbody tr"));
+/** antd Table 行(排除 scroll.y 启用后表体里的列宽测量行) */
+const tableRows = () => Array.from(document.body.querySelectorAll(".ant-table-tbody tr")).filter((row) => !row.classList.contains("ant-table-measure-row"));
 
 describe("dataset list layout", () => {
   it("renders datasets as antd table rows with summary columns", async () => {
