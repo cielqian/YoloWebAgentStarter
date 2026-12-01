@@ -979,6 +979,44 @@ def test_merge_maps_classes_by_index_after_translation(client):
         assert list(label_names.values())[1].startswith("1")
 
 
+def test_bulk_delete_images(client):
+    """批量删除图片:标注级联清理,不在本数据集的 id 容错忽略,split 计数返回。"""
+    dataset_id = create_dataset(client)
+    image_ids = []
+    for index in range(3):
+        response = client.post(
+            f"/api/datasets/{dataset_id}/images/upload",
+            data={"split": "train"},
+            files={"files": (f"img{index}.png", png_bytes(color=["#3157d5", "#22c55e", "#aa1122"][index]), "image/png")},
+        )
+        assert response.status_code == 201, response.text
+        image_ids.append(response.json()["items"][0]["id"])
+    class_id = client.post(f"/api/datasets/{dataset_id}/classes", json={"name": "object"}).json()["id"]
+    annotated = client.put(
+        f"/api/datasets/{dataset_id}/images/{image_ids[0]}/annotations",
+        json={"annotations": [{"type": "bbox", "class_id": class_id, "bbox": {"x": 10, "y": 10, "width": 30, "height": 30}}]},
+    )
+    assert annotated.status_code == 200, annotated.text
+
+    deleted = client.post(
+        f"/api/datasets/{dataset_id}/images/bulk-delete",
+        json={"image_ids": [image_ids[0], image_ids[1], "img-not-exist"]},
+    )
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json()["deleted"] == 2
+    assert deleted.json()["split_counts"] == {"train": 1, "val": 0, "test": 0}
+
+    detail = client.get(f"/api/datasets/{dataset_id}").json()
+    assert detail["image_count"] == 1
+    assert detail["annotated_image_count"] == 0
+    # 已删图片与其标注不可再访问
+    assert client.get(f"/api/datasets/{dataset_id}/images/{image_ids[0]}").status_code == 404
+    assert client.get(f"/api/datasets/{dataset_id}/images/{image_ids[0]}/annotations").status_code == 404
+    # 保留的图片不受影响
+    kept = client.get(f"/api/datasets/{dataset_id}/images/{image_ids[2]}")
+    assert kept.status_code == 200 and kept.json()["file_name"] == "img2.png"
+
+
 def test_merge_failure_marks_dataset_but_keeps_it_usable(client):
     dataset_id = create_dataset(client)
     bad = io.BytesIO()

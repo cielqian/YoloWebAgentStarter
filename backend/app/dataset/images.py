@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.core.errors import NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.models import ImageItem
-from app.core.schemas import AutoSplitRequest, BulkImageSplitUpdate, ScanImagesResponse, SplitName, SplitOperationResponse
+from app.core.schemas import AutoSplitRequest, BulkImageDelete, BulkImageSplitUpdate, ImagesDeleteResponse, ScanImagesResponse, SplitName, SplitOperationResponse
 from app.core.storage import SUPPORTED_IMAGE_SUFFIXES, Storage
 from app.dataset.service import get_dataset, refresh_dataset_counts
 from app.source_dataset.service import list_images as list_source_images
@@ -309,3 +309,25 @@ def delete_image(session: Session, storage: Storage, image_id: str) -> None:
     refresh_dataset_counts(session, dataset_id)
     session.commit()
     path.unlink(missing_ok=True)
+
+
+def delete_images(session: Session, storage: Storage, dataset_id: str, image_ids: list[str]) -> ImagesDeleteResponse:
+    """批量删除图片:标注随外键级联,存储文件逐个清理——单事务完成,中途失败不留半删状态。
+
+    幂等容错:不在本数据集的 id 直接忽略(前端勾选列表可能已过时),不报 404;
+    返回实际删除数与删除后的 split 计数。
+    """
+    get_dataset(session, dataset_id)
+    ids = list(dict.fromkeys(image_ids))
+    images = list(
+        session.scalars(select(ImageItem).where(ImageItem.dataset_id == dataset_id, ImageItem.id.in_(ids)))
+    )
+    paths = [storage.image_path(dataset_id, image.storage_name) for image in images]
+    for image in images:
+        session.delete(image)
+    session.flush()
+    refresh_dataset_counts(session, dataset_id)
+    session.commit()
+    for path in paths:
+        path.unlink(missing_ok=True)
+    return ImagesDeleteResponse(deleted=len(images), split_counts=split_counts(session, dataset_id))

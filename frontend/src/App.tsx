@@ -356,9 +356,10 @@ export default function App() {
     const current = selectedImage;
     try {
       setBusy(true);
-      for (const id of imageIds) await api.deleteDatasetImage(datasetId, id);
-      setSelected((value) => (value?.id === datasetId ? { ...value, image_count: Math.max(0, value.image_count - imageIds.length) } : value));
-      setNotice(`已删除 ${imageIds.length} 张图片`);
+      // 批量删除走单请求 bulk-delete:一次事务级联删除标注与文件,比逐张循环快且不留半删状态
+      const result = await api.deleteDatasetImages(datasetId, imageIds);
+      setSelected((value) => (value?.id === datasetId ? { ...value, image_count: Math.max(0, value.image_count - result.deleted) } : value));
+      setNotice(`已删除 ${result.deleted} 张图片`);
       if (current && imageIds.includes(current.id)) {
         const replacement = await pickReplacementImage(datasetId, neighbors, imageIds);
         if (replacement) await showImage(datasetId, replacement);

@@ -18,6 +18,7 @@ from app.core.models import Annotation, ClassLabel, Dataset, DatasetVersion, Ima
 from app.core.schemas import (
     AnnotationResponse,
     AutoSplitRequest,
+    BulkImageDelete,
     BulkImageSplitUpdate,
     ClassLabelCreate,
     ClassLabelResponse,
@@ -47,6 +48,7 @@ from app.core.schemas import (
     ScanImagesResponse,
     SourceImportRequest,
     SourceImportResponse,
+    ImagesDeleteResponse,
     SplitOperationResponse,
     TileDatasetRequest,
     TileDatasetResponse,
@@ -69,6 +71,7 @@ from app.dataset.images import (
     add_uploaded_images,
     auto_split_images,
     delete_image,
+    delete_images,
     get_image,
     get_image_in_dataset,
     get_image_neighbors,
@@ -811,6 +814,17 @@ def patch_image(
 @router.post("/{dataset_id}/images/bulk-split", response_model=SplitOperationResponse, dependencies=[Depends(require_editable)])
 def bulk_update_image_split(dataset_id: str, payload: BulkImageSplitUpdate, session: Session = Depends(get_session)) -> SplitOperationResponse:
     return update_image_splits(session, dataset_id, payload)
+
+
+@router.post("/{dataset_id}/images/bulk-delete", response_model=ImagesDeleteResponse, dependencies=[Depends(require_editable)])
+def bulk_remove_images(
+    dataset_id: str,
+    payload: BulkImageDelete,
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+) -> ImagesDeleteResponse:
+    """多选批量删除图片:单事务级联删除标注与文件,返回删除数与 split 计数。"""
+    return delete_images(session, storage, dataset_id, payload.image_ids)
 
 
 @router.post("/{dataset_id}/images/auto-split", response_model=SplitOperationResponse, dependencies=[Depends(require_editable)])

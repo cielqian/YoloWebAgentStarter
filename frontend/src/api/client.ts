@@ -242,6 +242,8 @@ export const api = {
   },
   deleteDatasetImage: (datasetId: string, imageId: string) =>
     request<void>(`/api/datasets/${datasetId}/images/${imageId}`, { method: "DELETE" }),
+  deleteDatasetImages: (datasetId: string, imageIds: string[]) =>
+    request<{ deleted: number; split_counts: Record<string, number> }>(`/api/datasets/${datasetId}/images/bulk-delete`, json({ image_ids: imageIds })),
   deleteSourceImage: (datasetId: string, imageId: string) =>
     request<void>(`/api/source-datasets/${datasetId}/images/${imageId}`, { method: "DELETE" }),
   listTagTemplates: () => request<TagTemplate[]>("/api/tag-templates"),

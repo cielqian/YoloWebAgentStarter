@@ -282,6 +282,15 @@ class SplitOperationResponse(BaseModel):
     split_counts: dict[SplitName, int]
 
 
+class BulkImageDelete(BaseModel):
+    image_ids: list[str] = Field(min_length=1, max_length=10000)
+
+
+class ImagesDeleteResponse(BaseModel):
+    deleted: int
+    split_counts: dict[SplitName, int]
+
+
 class DuplicateReport(BaseModel):
     images: int
     duplicate: int
