@@ -836,12 +836,13 @@ def export_record_image_metrics(record_id: str, request: Request):
     buffer = io.StringIO()
     writer = csv.writer(buffer)
     writer.writerow(["file_name", "image_id", "gt_count", "pred_count", "tp", "fp", "fn", "image_accuracy", "image_precision", "image_recall"])
-    for image in metric_images:
+    # 与指标引擎同口径:conf 判定运行点切片后再匹配(低于 conf 的预测不计 TP)
+    for image in metrics_module.slice_by_conf(metric_images, conf):
         pairs = metrics_module.match_image(image, iou)
         tp = len(pairs)
         matched_preds = {pair[0] for pair in pairs}
         matched_gts = {pair[1] for pair in pairs}
-        pred_count = sum(1 for detection in image.detections if detection.score >= conf)
+        pred_count = len(image.detections)
         fp = pred_count - tp
         fn = sum(1 for index, truth in enumerate(image.ground_truth) if not truth.difficult and index not in matched_gts)
         accuracy = 1 if fp == 0 and fn == 0 else 0

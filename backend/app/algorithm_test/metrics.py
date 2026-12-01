@@ -4,7 +4,8 @@
 - 匹配:每图预测按分数降序,与同类未匹配 GT 做贪心最大 IoU 匹配;
 - AP:PR 曲线 all-point 插值(precision envelope 的阶梯积分,与 Ultralytics compute_ap 一致);
 - mAP50-95:IoU 0.5:0.05:0.95 十档各自匹配求 AP 后平均;
-- point 指标(P/R/F1):任务 conf 阈值切片 + 任务 IoU 阈值下的 TP/FP/FN 计数。
+- point 指标(P/R/F1):任务 conf 运行点切片(低于 conf 的预测视为未检出,不算 TP)
+  + 任务 IoU 阈值下的 TP/FP/FN 计数;AP/P-R 曲线用全量预测(阈值扫描)。
 
 输入是纯数据(不依赖 ORM),便于单测与 P4 复核口径重算。
 """
@@ -94,6 +95,8 @@ class DetectionInput:
     score: float
     bbox: tuple[float, float, float, float] | None = None
     polygon: tuple[tuple[float, float], ...] | None = None
+    # 人工复核确认的 TP:豁免 conf 运行点切片(确认优先于运行阈值)
+    confirmed: bool = False
 
 
 @dataclass(frozen=True)
@@ -186,6 +189,26 @@ def match_image(image: ImageInput, iou_threshold: float) -> list[tuple[int, int,
     return pairs
 
 
+def slice_by_conf(images: list[ImageInput], conf: float) -> list[ImageInput]:
+    """任务 conf 运行点切片:低于 conf 的预测不参与判定型指标(视为未检出)。
+
+    判定型指标(TP/FP/FN、top-1、逐图明细)在切片上匹配——conf 是部署时的
+    运行阈值,低分命中在现场同样不会告警,不应计为 TP;AP/P-R 曲线仍用全部
+    预测(阈值扫描要扫完整分数段)。被低分预测覆盖的 GT 由错误样本记
+    low_confidence,与漏检区分。
+    """
+
+    return [
+        ImageInput(
+            image_id=image.image_id,
+            file_name=image.file_name,
+            detections=[item for item in image.detections if item.score >= conf or item.confirmed],
+            ground_truth=image.ground_truth,
+        )
+        for image in images
+    ]
+
+
 def average_precision(flags: list[tuple[float, bool]], n_gt: int) -> float:
     """All-point 插值 AP。flags: (score, is_tp) 任意顺序;与 Ultralytics compute_ap 同口径。"""
 
@@ -243,14 +266,19 @@ def _classes_of(images: list[ImageInput]) -> list[str]:
     return sorted(seen)
 
 
-def _error_samples(images: list[ImageInput], matched: dict[str, set[tuple[int, int]]], conf: float, iou_threshold: float) -> dict[str, list[dict]]:
-    """错误样本四分类:漏检/误检/错类/低置信度。按图片汇总,数量截断 200。"""
+def _error_samples(images: list[ImageInput], sliced: list[ImageInput], matched: dict[str, set[tuple[int, int]]], conf: float, iou_threshold: float) -> dict[str, list[dict]]:
+    """错误样本四分类:漏检/误检/错类/低置信度。按图片汇总,数量截断 200。
+
+    images=全部预测(低置信度归因:GT 被同类低分预测覆盖),sliced=conf 切片后的
+    预测(误检判定);matched 的 pred 下标对齐 sliced。
+    """
 
     missed: list[dict] = []
     false_positives: list[dict] = []
     wrong_class: list[dict] = []
     low_confidence: list[dict] = []
     for image_index, image in enumerate(images):
+        kept = sliced[image_index]
         matched_pairs = matched.get(image.image_id or str(image_index), set())
         matched_preds = {pair[0] for pair in matched_pairs}
         matched_gts = {pair[1] for pair in matched_pairs}
@@ -277,8 +305,8 @@ def _error_samples(images: list[ImageInput], matched: dict[str, set[tuple[int, i
                     wrong_class.append({"image": file_name, "gt_class": truth.label})
                 else:
                     missed.append({"image": file_name, "gt_class": truth.label})
-        for pred_index, detection in enumerate(image.detections):
-            if pred_index in matched_preds or detection.score < conf:
+        for pred_index, detection in enumerate(kept.detections):
+            if pred_index in matched_preds:
                 continue
             false_positives.append({"image": file_name, "pred_class": detection.label, "score": round(detection.score, 4)})
     return {
@@ -429,19 +457,23 @@ def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: flo
             flags, n_gt = class_flags(cls, threshold)
             per_class_ap[cls][threshold] = average_precision(flags, n_gt)
 
+    # 任务 conf 判定运行点:低于 conf 的预测切片掉,匹配与错误样本都在切片上进行
+    # (低分命中在现场不会告警,不算 TP;AP/P-R 曲线仍用上面的全量预测)
+    sliced = slice_by_conf(images, conf)
+
     # 任务 IoU 阈值下的逐图匹配(point 指标与错误样本共用)
     matched_by_image: dict[str, set[tuple[int, int]]] = {}
     total_tp = total_fp = total_fn = 0
     difficult_tp = difficult_fn = 0
     clean_images = 0
-    for image_index, image in enumerate(images):
+    for image_index, image in enumerate(sliced):
         key = image.image_id or str(image_index)
         pairs = match_image(image, iou)
         matched_preds = {pair[0] for pair in pairs}
         matched_gts = {pair[1] for pair in pairs}
         matched_by_image[key] = {(pair[0], pair[1]) for pair in pairs}
         total_tp += len(matched_preds)
-        total_fp += sum(1 for index, detection in enumerate(image.detections) if detection.score >= conf and index not in matched_preds)
+        total_fp += sum(1 for index, detection in enumerate(image.detections) if index not in matched_preds)
         for gt_index, truth in enumerate(image.ground_truth):
             if truth.difficult:
                 if gt_index in matched_gts:
@@ -450,7 +482,7 @@ def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: flo
                     difficult_fn += 1
             elif gt_index not in matched_gts:
                 total_fn += 1
-        has_fp = any(index not in matched_preds and detection.score >= conf for index, detection in enumerate(image.detections))
+        has_fp = any(index not in matched_preds for index, detection in enumerate(image.detections))
         has_miss = any(gt_index not in matched_gts and not truth.difficult for gt_index, truth in enumerate(image.ground_truth))
         if not has_fp and not has_miss:
             clean_images += 1
@@ -462,20 +494,20 @@ def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: flo
     per_class_rows: list[dict] = []
     for cls in classes:
         row_tp = row_fp = row_fn = 0
-        for image in images:
+        for image in sliced:
             truths = [truth for truth in image.ground_truth if truth.label == cls and not truth.difficult]
             detections = [item for item in image.detections if item.label == cls]
             sub = ImageInput(image_id=image.image_id, detections=detections, ground_truth=truths)
             pairs = {pair[0] for pair in match_image(sub, iou)}
             row_tp += len(pairs)
-            row_fp += sum(1 for index in range(len(detections)) if detections[index].score >= conf and index not in pairs)
+            row_fp += sum(1 for index in range(len(detections)) if index not in pairs)
             row_fn += len(truths) - len(pairs)
         row_precision = row_tp / (row_tp + row_fp) if row_tp + row_fp else 0.0
         row_recall = row_tp / (row_tp + row_fn) if row_tp + row_fn else 0.0
         ap_values = [per_class_ap[cls][threshold] for threshold in IOU_STEPS]
         per_class_rows.append({
             "class": cls,
-            "support": sum(1 for image in images for truth in image.ground_truth if truth.label == cls and not truth.difficult),
+            "support": sum(1 for image in sliced for truth in image.ground_truth if truth.label == cls and not truth.difficult),
             "map50": None if math.isnan(per_class_ap[cls][0.5]) else round(per_class_ap[cls][0.5], 4),
             "map50_95": None if any(math.isnan(value) for value in ap_values) else round(sum(ap_values) / len(ap_values), 4),
             "precision": round(row_precision, 4),
@@ -506,18 +538,25 @@ def compute_detection_metrics(images: list[ImageInput], *, conf: float, iou: flo
         "map50": mean_ap(0.5),
         "map50_95": round(sum(valid_5095) / len(valid_5095), 4) if valid_5095 else None,
         "per_class": per_class_rows,
-        "confusion": _confusion_matrix(images, conf=conf, iou=iou),
-        "by_area": _by_area(images, conf=conf, iou=iou),
+        "confusion": _confusion_matrix(sliced, conf=conf, iou=iou),
+        "by_area": _by_area(sliced, conf=conf, iou=iou),
         "pr_curve": {
             cls: {"n_gt": flags_n_gt, "points": pr_points(flags, flags_n_gt)}
             for cls, (flags, flags_n_gt) in ((cls, class_flags(cls, iou)) for cls in classes)
         },
-        "error_samples": _error_samples(images, matched_by_image, conf, iou),
+        "error_samples": _error_samples(images, sliced, matched_by_image, conf, iou),
     }
 
 
 def compute_classify_metrics(images: list[ImageInput], *, conf: float) -> dict[str, Any]:
-    """分类指标:top-1 准确率、macro P/R/F1、混淆矩阵。预测取每图最高分的一条。"""
+    """分类指标:top-1 准确率、macro P/R/F1、混淆矩阵。
+
+    预测取每图 conf 切片后最高分的一条;全部低于 conf 视为未识别(判错)。
+    """
+
+    def top1(image: ImageInput) -> str:
+        kept = [item for item in image.detections if item.score >= conf]
+        return max(kept, key=lambda item: item.score).label if kept else ""
 
     classes = _classes_of(images)
     confusion: dict[tuple[str, str], int] = {}
@@ -528,7 +567,7 @@ def compute_classify_metrics(images: list[ImageInput], *, conf: float) -> dict[s
         if not truths:
             continue
         truth = truths[0].label
-        prediction = max(image.detections, key=lambda item: item.score).label if image.detections else ""
+        prediction = top1(image)
         if not prediction:
             prediction = "(未识别)"
             if prediction not in classes:
@@ -562,7 +601,7 @@ def compute_classify_metrics(images: list[ImageInput], *, conf: float) -> dict[s
         truths = [truth for truth in image.ground_truth if not truth.difficult]
         if not truths:
             continue
-        prediction = max(image.detections, key=lambda item: item.score).label if image.detections else ""
+        prediction = top1(image)
         if prediction != truths[0].label:
             misclassified.append({"image": image.file_name or image.image_id, "gt_class": truths[0].label, "pred_class": prediction})
     return {

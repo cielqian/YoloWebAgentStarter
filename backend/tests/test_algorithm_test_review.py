@@ -5,6 +5,7 @@ from __future__ import annotations
 import io
 import time
 
+import pytest
 from fastapi.testclient import TestClient
 from PIL import Image
 
@@ -135,6 +136,64 @@ def test_review_flow_recomputes_reviewed_metrics(client: TestClient, monkeypatch
     marks = client.get(f"/api/algorithm-test/records/{record_id}/images").json()
     timg1_marks = next(item for item in marks["items"] if item["test_image_id"] == "timg1")["review_marks"]
     assert len(timg1_marks) == 1 and timg1_marks[0]["mark"] == "ignore"
+
+
+def test_review_confirm_tp_below_conf_counts(client: TestClient, monkeypatch) -> None:
+    """低于任务 conf 的命中:自动口径判错(FN + low_confidence),人工确认 TP 后复核口径计 TP。"""
+
+    _seed(client)
+    monkeypatch.setattr(ftp_service_module.FtpService, "upload", lambda self, directory, name, data: None)
+
+    def fake_ensure(settings, storage, image, *, ftp_dir):
+        image.ftp_path = f"{ftp_dir}/{image.storage_name}"
+        return image.ftp_path
+
+    monkeypatch.setattr(service_invoke, "ensure_image_on_ftp", fake_ensure)
+
+    def fake_call(request_config, context, *, timeout=30.0):
+        return 200, 18.0, {"detections": [{"label": "crack", "score": 0.93, "bbox": [10, 10, 50, 50]}]}
+
+    monkeypatch.setattr(service_invoke, "call_service", fake_call)
+
+    summary = _run_task_conf(client, "低分命中复核", confidence=0.99)
+    record_id = summary["id"]
+    record = client.get(f"/api/algorithm-test/records/{record_id}").json()
+    # 自动口径:0.93 < 0.99 → 不算 TP;两个 crack GT 归因 low_confidence,
+    # timg0 的 rust GT 无任何预测覆盖 → 漏检,共 FN 3
+    assert record["metrics_auto"]["overall"]["tp"] == 0
+    assert record["metrics_auto"]["overall"]["fn"] == 3
+    assert len(record["metrics_auto"]["error_samples"]["low_confidence"]) == 2
+
+    images = client.get(f"/api/algorithm-test/records/{record_id}/images").json()
+    timg0 = next(item for item in images["items"] if item["test_image_id"] == "timg0")
+    submit = client.post(f"/api/algorithm-test/records/{record_id}/reviews", json={"marks": [
+        {"image_result_id": timg0["id"], "target": "prediction", "target_index": 0, "mark": "confirm_tp"},
+    ]})
+    assert submit.status_code == 200
+    finish = client.post(f"/api/algorithm-test/records/{record_id}/finish-review")
+    assert finish.status_code == 200
+    reviewed = client.get(f"/api/algorithm-test/records/{record_id}").json()["metrics_reviewed"]
+    # 确认的 timg0 crack 计 TP;未确认的 timg1 crack 仍低于 conf → 连同 rust 漏检共 FN 2
+    assert reviewed["overall"]["tp"] == 1
+    assert reviewed["overall"]["fn"] == 2
+    assert reviewed["overall"]["recall"] == pytest.approx(1 / 3, abs=1e-4)
+
+
+def _run_task_conf(client: TestClient, name: str, *, confidence: float) -> dict:
+    response = client.post("/api/algorithm-test/tasks", json={
+        "name": name, "service_id": "asvc1", "test_dataset_id": "tds1", "confidence": confidence, "iou": 0.5,
+    })
+    assert response.status_code == 201, response.text
+    task_id = response.json()["id"]
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        payload = client.get(f"/api/algorithm-test/tasks/{task_id}").json()
+        if payload["status"] in ("completed", "failed"):
+            assert payload["status"] == "completed", payload.get("error_message")
+            break
+        time.sleep(0.3)
+    records = client.get("/api/algorithm-test/records").json()
+    return records[0]
 
 
 def test_compare_records_error_diff(client: TestClient, monkeypatch) -> None:

@@ -1,7 +1,8 @@
 """TP/FP 人工复核:对预测/漏检逐个确认,完成后按复核口径重算 metrics_reviewed。
 
 复核标记语义(与设计 §6.4 一致):
-- confirm_tp:  确认该预测是正确检出(默认口径,显式确认无操作)
+- confirm_tp:  确认该预测是正确检出(默认口径无操作;对低于任务 conf 的预测
+              豁免运行点切片——人工确认优先于运行阈值,低分命中按确认计 TP)
 - confirm_fp:  确认该预测是误检 → 重算时从预测中剔除(其匹配的 GT 自然回落为漏检)
 - ignore:      该预测/GT 画错或无关 → 重算时双侧剔除(不计预测也不计 GT)
 - missed_confirm: 确认该 GT 为漏检(显式确认,无操作)
@@ -155,8 +156,9 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
             latencies.append(result.latency_ms)
         result_marks = marks_by_result.get(result.id, [])
         ignored_predictions = {mark.target_index for mark in result_marks if mark.target == "prediction" and mark.mark in ("ignore", "confirm_fp")}
+        confirmed_predictions = {mark.target_index for mark in result_marks if mark.target == "prediction" and mark.mark == "confirm_tp"}
         ignored_gts = {mark.target_index for mark in result_marks if mark.target == "match" and mark.mark == "ignore"}
-        predictions = [item for index, item in enumerate(result.predictions or []) if index not in ignored_predictions]
+        kept_predictions = [(index, item) for index, item in enumerate(result.predictions or []) if index not in ignored_predictions]
         truths = [item for index, item in enumerate(annotations_by_image.get(result.test_image_id, [])) if index not in ignored_gts]
         metric_images.append(
             ImageInput(
@@ -168,8 +170,10 @@ def finish_review(session: Session, record_id: str) -> AlgorithmTestRecord:
                         score=float(item.get("score") or 0.0),
                         bbox=tuple(item["bbox"]) if item.get("bbox") else None,  # type: ignore[arg-type]
                         polygon=tuple((point[0], point[1]) for point in item["polygon"]) if item.get("polygon") else None,  # type: ignore[arg-type]
+                        # 人工确认的 TP 豁免 conf 切片:低于运行阈值的命中按确认意见计
+                        confirmed=index in confirmed_predictions,
                     )
-                    for item in predictions
+                    for index, item in kept_predictions
                 ],
                 ground_truth=[
                     GroundTruthInput(

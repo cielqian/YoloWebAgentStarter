@@ -119,6 +119,35 @@ class TestDetectionMetrics:
         assert metrics["overall"]["fp"] == 0
         assert metrics["overall"]["precision"] == 1.0
 
+    def test_conf_slice_tp_below_threshold_judged_wrong(self) -> None:
+        # 低于 conf 的命中不算 TP:conf=0.99、预测 0.93 → 判定不准确(FN),
+        # 错误样本归因为 low_confidence(模型看到了但置信度不够),不是漏检
+        images = [ImageInput(
+            image_id="i0",
+            detections=[det("crack", 0.93, (0, 0, 10, 10))],
+            ground_truth=[gt("crack", (0, 0, 10, 10))],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.99, iou=0.5)
+        assert metrics["overall"]["tp"] == 0
+        assert metrics["overall"]["fn"] == 1
+        assert metrics["overall"]["recall"] == 0.0
+        assert metrics["overall"]["image_accuracy"] == 0.0
+        assert metrics["error_samples"]["low_confidence"][0]["gt_class"] == "crack"
+        assert metrics["error_samples"]["missed"] == []
+        # AP/P-R 仍用全量预测(阈值扫描):低分命中在曲线上是 TP
+        assert metrics["map50"] == pytest.approx(1.0)
+
+    def test_conf_slice_confirmed_tp_exempts_threshold(self) -> None:
+        # 人工复核确认的 TP 豁免 conf 切片:0.93 < 0.99 但确认过 → 计 TP
+        images = [ImageInput(
+            image_id="i0",
+            detections=[DetectionInput(label="crack", score=0.93, bbox=(0, 0, 10, 10), confirmed=True)],
+            ground_truth=[gt("crack", (0, 0, 10, 10))],
+        )]
+        metrics = compute_detection_metrics(images, conf=0.99, iou=0.5)
+        assert metrics["overall"]["tp"] == 1
+        assert metrics["overall"]["recall"] == 1.0
+
     def test_wrong_class_sample(self) -> None:
         images = [ImageInput(
             image_id="i0",
@@ -196,6 +225,14 @@ class TestClassifyMetrics:
         # 错误样本: i1(正常→锈蚀) + i3(无预测)
         misclassified = metrics["error_samples"]["false_positive"]
         assert len(misclassified) == 2
+
+    def test_conf_slice_below_threshold_judged_wrong(self) -> None:
+        # 低于 conf 的整图结论不采纳:0.93 < 0.99 → 未识别,判错
+        images = [ImageInput(image_id="i0", detections=[det("正常", 0.93)], ground_truth=[gt("正常")])]
+        metrics = compute_classify_metrics(images, conf=0.99)
+        assert metrics["classify"]["top1_accuracy"] == 0.0
+        assert metrics["classify"]["confusion"] == [[0, 1, 1]]  # 正常 → (未识别)
+        assert metrics["error_samples"]["false_positive"][0]["pred_class"] == ""
 
     def test_macro(self) -> None:
         images = [
