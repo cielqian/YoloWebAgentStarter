@@ -937,6 +937,48 @@ def test_merge_yolo_zip_into_existing_dataset(client):
     assert settled2["image_count"] == 2
 
 
+def test_merge_maps_classes_by_index_after_translation(client):
+    """类别翻译(按序号重命名类名)后再合并压缩包:按序号回退匹配,复用已有类别不重复创建。"""
+
+    dataset_id = create_dataset(client)
+    created = client.post(f"/api/datasets/{dataset_id}/classes", json={"name": "cat"})
+    assert created.status_code == 201, created.text
+    assert client.post(f"/api/datasets/{dataset_id}/classes", json={"name": "dog"}).status_code == 201
+
+    # 类别翻译:导入 data.yaml(names: [猫, 狗]),按序号覆盖类名
+    translated = client.post(
+        f"/api/datasets/{dataset_id}/classes/translate",
+        files={"file": ("data.yaml", "names: [猫, 狗]\n".encode("utf-8"), "application/yaml")},
+    )
+    assert translated.status_code == 200, translated.text
+    assert translated.json()["updated"] == 2
+
+    # 再合并原始命名的压缩包(cat/dog):名称对不上 → 按序号回退到 猫/狗
+    started = client.post(
+        f"/api/datasets/{dataset_id}/images/upload-yolo",
+        files={"file": ("merge.zip", _merge_zip(), "application/zip")},
+    )
+    assert started.status_code == 201, started.text
+    settled = _wait_merge_settled(client, dataset_id)
+    assert settled["import_state"] is None, settled.get("import_message")
+    assert settled["image_count"] == 2
+
+    classes = client.get(f"/api/datasets/{dataset_id}/classes").json()
+    assert {item["name"] for item in classes} == {"猫", "狗"}
+
+    # 标注挂在翻译后的类别上:导出 YOLO 校验序号映射(0=猫, 1=狗)
+    exported = client.get(f"/api/datasets/{dataset_id}/export/yolo")
+    assert exported.status_code == 200, exported.text
+    with zipfile.ZipFile(io.BytesIO(exported.content)) as archive:
+        import yaml as yaml_lib
+
+        names_doc = yaml_lib.safe_load(archive.read("data.yaml").decode("utf-8"))
+        assert names_doc["names"] == ["猫", "狗"]
+        label_names = {name: archive.read(name).decode("utf-8").strip() for name in archive.namelist() if name.endswith(".txt")}
+        assert list(label_names.values())[0].startswith("0")
+        assert list(label_names.values())[1].startswith("1")
+
+
 def test_merge_failure_marks_dataset_but_keeps_it_usable(client):
     dataset_id = create_dataset(client)
     bad = io.BytesIO()
