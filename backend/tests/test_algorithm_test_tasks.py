@@ -152,6 +152,46 @@ def test_task_full_flow_produces_record_with_metrics(client: TestClient, monkeyp
     assert dataset["status"] == "ready"
 
 
+def test_metrics_dashboard_latest_per_service_dataset(client: TestClient, monkeypatch) -> None:
+    """算法指标看板:服务×数据集 分组取最新记录;支持名称与任务类型查询。"""
+
+    _seed(client)
+    calls: list[float] = []
+    _patch_invocation(monkeypatch, calls)
+
+    # 跑两次:第二次(fail_first=0 需重打桩,这里直接再建一个任务)产生新记录
+    first = client.post("/api/algorithm-test/tasks", json={"name": "看板第一轮", "service_id": "asvc1", "test_dataset_id": "tds1", "confidence": 0.25, "iou": 0.5})
+    _wait_status(client, first.json()["id"], {"completed", "failed"})
+    second = client.post("/api/algorithm-test/tasks", json={"name": "看板第二轮", "service_id": "asvc1", "test_dataset_id": "tds1", "confidence": 0.25, "iou": 0.5})
+    _wait_status(client, second.json()["id"], {"completed", "failed"})
+
+    rows = client.get("/api/algorithm-test/dashboard").json()
+    assert len(rows) == 1  # 同 服务×数据集 一行
+    row = rows[0]
+    assert row["service_id"] == "asvc1"
+    assert row["service_name"] == "crack-detect-v3"
+    assert row["test_dataset_id"] == "tds1"
+    assert row["test_dataset_name"] == "塔筒裂缝-测试集"
+    assert row["task_type"] == "detect"
+    assert row["task_status"] == "completed"
+    assert row["runs"] == 2
+    assert row["map50"] == 0.5
+    assert row["precision"] is not None and row["p95_latency_ms"] == 18.5
+    assert row["record_id"]
+
+    # 最新一条记录:第二轮的 record_id 应与 records 列表第一条(倒序)一致
+    records = client.get("/api/algorithm-test/records").json()
+    assert row["record_id"] == records[0]["id"]
+
+    # 名称查询:命中/未命中
+    assert len(client.get("/api/algorithm-test/dashboard", params={"q": "crack"}).json()) == 1
+    assert len(client.get("/api/algorithm-test/dashboard", params={"q": "塔筒"}).json()) == 1
+    assert client.get("/api/algorithm-test/dashboard", params={"q": "不存在的名字"}).json() == []
+    # 任务类型过滤
+    assert len(client.get("/api/algorithm-test/dashboard", params={"task_type": "detect"}).json()) == 1
+    assert client.get("/api/algorithm-test/dashboard", params={"task_type": "classify"}).json() == []
+
+
 def test_task_with_call_failures_records_and_completes(client: TestClient, monkeypatch) -> None:
     _seed(client)
     calls: list[float] = []

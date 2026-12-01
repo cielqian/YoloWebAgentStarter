@@ -24,6 +24,7 @@ import { api, type UploadProgress } from "../api/client";
 import { AnnotationView } from "../App";
 import { ServiceManageView } from "./ServiceManageView";
 import { TestTaskView } from "./TestTaskView";
+import { MetricsDashboardView } from "./MetricsDashboardView";
 import type { AnnotationDraft } from "../annotation/AnnotationCanvas";
 import { confirmDialog } from "../components/confirm";
 import { Toast } from "../components/Toast";
@@ -91,7 +92,7 @@ function taskLabel(taskType: TestTaskType): string {
 type PageMode = { kind: "list" } | { kind: "annotation"; dataset: TestDataset; image: ImageItem };
 
 /** 各分区的标题与说明(页头对所有分区常驻,分区切换即返回上级导航)。 */
-const SECTION_META: Record<"datasets" | "services" | "tasks", { title: string; subtitle: string }> = {
+const SECTION_META: Record<"datasets" | "services" | "tasks" | "dashboard", { title: string; subtitle: string }> = {
   datasets: {
     title: "算法测试 · 测试数据集",
     subtitle: "管理独立的测试数据集并标记预期结果,任务执行时按 FTP 相对路径分发给算法服务。",
@@ -104,6 +105,10 @@ const SECTION_META: Record<"datasets" | "services" | "tasks", { title: string; s
     title: "算法测试 · 测试任务",
     subtitle: "选择运行中的算法服务与测试数据集创建任务;同一服务串行执行,延迟指标独占。",
   },
+  dashboard: {
+    title: "算法测试 · 算法指标看板",
+    subtitle: "所有算法服务在各测试数据集上的当前指标(每组取最近一次测试),支持按名称与任务类型查询。",
+  },
 };
 
 /**
@@ -111,7 +116,10 @@ const SECTION_META: Record<"datasets" | "services" | "tasks", { title: string; s
  * 与训练数据集完全独立;后续阶段在此模块内追加 算法服务管理 / 测试任务 / 记录。
  */
 export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: boolean) => void }) {
-  const [section, setSection] = useState<"datasets" | "services" | "tasks">("datasets");
+  const [section, setSection] = useState<"datasets" | "services" | "tasks" | "dashboard">("datasets");
+  // 看板「详情」跳转:切到测试任务分区并打开指定记录
+  const [pendingRecordId, setPendingRecordId] = useState("");
+  const consumePendingRecord = useCallback(() => setPendingRecordId(""), []);
   const [datasets, setDatasets] = useState<TestDataset[]>([]);
   const [mode, setMode] = useState<PageMode>({ kind: "list" });
   const [busy, setBusy] = useState(false);
@@ -477,11 +485,12 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       <header style={{ marginBottom: 16 }}>
         <Segmented
           value={section}
-          onChange={(value) => setSection(value as "datasets" | "services" | "tasks")}
+          onChange={(value) => setSection(value as "datasets" | "services" | "tasks" | "dashboard")}
           options={[
             { value: "datasets", label: "测试数据集" },
             { value: "services", label: "算法服务" },
             { value: "tasks", label: "测试任务" },
+            { value: "dashboard", label: "算法指标看板" },
           ]}
           style={{ marginBottom: 8 }}
         />
@@ -491,7 +500,9 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       {section === "services" ? (
         <ServiceManageView />
       ) : section === "tasks" ? (
-        <TestTaskView />
+        <TestTaskView initialRecordId={pendingRecordId} onInitialRecordConsumed={consumePendingRecord} />
+      ) : section === "dashboard" ? (
+        <MetricsDashboardView onOpenRecord={(recordId) => { setPendingRecordId(recordId); setSection("tasks"); }} />
       ) : (
       <>
 

@@ -46,7 +46,11 @@ const TASK_STATUS: Record<string, { color: string; label: string }> = {
 };
 
 /** 测试任务:制定(创建) → 管理(进度/取消/重跑) → 记录历史与详情。 */
-export function TestTaskView() {
+export function TestTaskView({ initialRecordId = "", onInitialRecordConsumed }: {
+  /** 看板「详情」跳转入口:挂载/更新时打开指定记录的详情抽屉。 */
+  initialRecordId?: string;
+  onInitialRecordConsumed?: () => void;
+}) {
   const [tab, setTab] = useState<"tasks" | "records">("tasks");
   const [tasks, setTasks] = useState<TestTask[]>([]);
   const [records, setRecords] = useState<TestRecordSummary[]>([]);
@@ -114,6 +118,14 @@ export function TestTaskView() {
   const openRecord = async (record: TestRecordSummary) => {
     await run(async () => setRecordDetail(await api.getTestRecord(record.id)));
   };
+
+  // 看板跳转:打开指定记录详情并切到记录页签
+  useEffect(() => {
+    if (!initialRecordId) return;
+    setTab("records");
+    void run(async () => setRecordDetail(await api.getTestRecord(initialRecordId)));
+    onInitialRecordConsumed?.();
+  }, [initialRecordId, run, onInitialRecordConsumed]);
 
   const openReview = async (recordId: string, imageResultId: string) => {
     await run(async () => setReviewTarget({ recordId, detail: await api.getReviewImageDetail(recordId, imageResultId) }));

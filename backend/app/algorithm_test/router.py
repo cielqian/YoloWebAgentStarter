@@ -726,6 +726,68 @@ def rerun_task(task_id: str, session: Session = Depends(get_session)):
     return TestTaskResponse.model_validate(task_runner.rerun_task(session, task_id))
 
 
+@router.get("/dashboard")
+def get_metrics_dashboard(q: str = Query(default=""), task_type: str = Query(default=""), session: Session = Depends(get_session)):
+    """算法指标看板:每个 算法服务 × 测试数据集 的最新一条记录指标汇总。
+
+    q 按服务名/模型名/数据集名模糊匹配;task_type 按数据集任务类型过滤。
+    runs 为该组的历史测试次数(最新记录的指标即"当前指标")。
+    """
+
+    from app.core.models import AlgorithmService, AlgorithmTestTask
+
+    services = {item.id: item.name for item in session.scalars(select(AlgorithmService))}
+    datasets = {item.id: item for item in session.scalars(select(TestDataset))}
+    tasks = {item.id: item for item in session.scalars(select(AlgorithmTestTask))}
+    keyword = (q or "").strip().lower()
+    latest: dict[tuple[str, str], dict] = {}
+    runs: dict[tuple[str, str], int] = {}
+    for record in session.scalars(select(AlgorithmTestRecord).order_by(AlgorithmTestRecord.created_at.desc(), AlgorithmTestRecord.id)):
+        key = (record.service_id, record.test_dataset_id)
+        runs[key] = runs.get(key, 0) + 1
+        if key in latest:
+            continue
+        task = tasks.get(record.task_id)
+        dataset = datasets.get(record.test_dataset_id)
+        metrics = record.metrics_auto or {}
+        overall = metrics.get("overall") if isinstance(metrics.get("overall"), dict) else {}
+        classify = metrics.get("classify") if isinstance(metrics.get("classify"), dict) else {}
+        point = metrics.get("point") if isinstance(metrics.get("point"), dict) else {}
+        latest[key] = {
+            "service_id": record.service_id,
+            "service_name": services.get(record.service_id, ""),
+            "model_name": record.model_name or "",
+            "model_version": record.model_version or "",
+            "test_dataset_id": record.test_dataset_id,
+            "test_dataset_name": record.test_dataset_name,
+            "test_dataset_version": record.test_dataset_version,
+            "task_type": dataset.task_type if dataset is not None else "",
+            "task_status": task.status if task is not None else "",
+            "record_id": record.id,
+            "params": record.params or {},
+            "map50": metrics.get("map50"),
+            "map50_95": metrics.get("map50_95"),
+            "precision": overall.get("precision") if overall else classify.get("macro_precision"),
+            "recall": overall.get("recall") if overall else classify.get("macro_recall"),
+            "f1": overall.get("f1") if overall else classify.get("macro_f1"),
+            "accuracy": classify.get("top1_accuracy") or point.get("accuracy") or overall.get("image_accuracy"),
+            "mae": point.get("mae"),
+            "p95_latency_ms": (record.latency_stats or {}).get("p95"),
+            "runs": 0,  # 计数在遍历结束后回填
+            "created_at": record.created_at,
+        }
+    rows = []
+    for key, row in latest.items():
+        row["runs"] = runs[key]
+        haystack = f"{row['service_name']}{row['model_name']}{row['model_version']}{row['test_dataset_name']}".lower()
+        if keyword and keyword not in haystack:
+            continue
+        if task_type and row["task_type"] != task_type:
+            continue
+        rows.append(row)
+    return rows
+
+
 @router.get("/records")
 def list_records(session: Session = Depends(get_session)):
     from app.algorithm_test.schemas import TestRecordSummaryResponse

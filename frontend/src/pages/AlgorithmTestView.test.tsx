@@ -53,6 +53,7 @@ const apiMocks = vi.hoisted(() => ({
   listDeployNodes: vi.fn(),
   listTestTasks: vi.fn(),
   listTestRecords: vi.fn(),
+  getMetricsDashboard: vi.fn(),
   createTestDataset: vi.fn(),
   createTestDatasetFromFtp: vi.fn(),
   cancelTestDatasetImport: vi.fn(),
@@ -88,6 +89,7 @@ beforeEach(() => {
   apiMocks.listDeployNodes.mockResolvedValue([]);
   apiMocks.listTestTasks.mockResolvedValue([]);
   apiMocks.listTestRecords.mockResolvedValue([]);
+  apiMocks.getMetricsDashboard.mockResolvedValue([]);
   apiMocks.listFtp.mockResolvedValue({ path: "/", entries: [
     { name: "2024Q3", path: "/2024Q3", is_dir: true, size: null, modified: null },
     { name: "data.zip", path: "/data.zip", is_dir: false, size: 2048, modified: null },

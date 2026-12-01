@@ -67,6 +67,7 @@ import type {
   DeployNode,
   TestTask,
   TestRecordSummary,
+  MetricsDashboardRow,
   TestRecordDetail,
   TestRecordImage,
   ReviewImageDetail,
@@ -523,6 +524,8 @@ export const api = {
   deleteTestTask: (taskId: string) => request<void>(`/api/algorithm-test/tasks/${taskId}`, { method: "DELETE" }),
   rerunTestTask: (taskId: string) => request<TestTask>(`/api/algorithm-test/tasks/${taskId}/rerun`, json({})),
   listTestRecords: () => request<TestRecordSummary[]>("/api/algorithm-test/records"),
+  getMetricsDashboard: (q = "", taskType = "") =>
+    request<MetricsDashboardRow[]>(`/api/algorithm-test/dashboard?q=${encodeURIComponent(q)}&task_type=${encodeURIComponent(taskType)}`),
   getTestRecord: (recordId: string) => request<TestRecordDetail>(`/api/algorithm-test/records/${recordId}`),
   getTestRecordImages: (recordId: string, offset = 0, limit = 50) =>
     request<{ items: TestRecordImage[]; total: number; offset: number }>(`/api/algorithm-test/records/${recordId}/images?offset=${offset}&limit=${limit}`),

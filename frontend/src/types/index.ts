@@ -650,6 +650,31 @@ export interface TestRecordSummary {
   created_at: string;
 }
 
+/** 算法指标看板:每个 服务 × 测试数据集 的最新一条记录指标。 */
+export interface MetricsDashboardRow {
+  service_id: string;
+  service_name: string;
+  model_name: string;
+  model_version: string;
+  test_dataset_id: string;
+  test_dataset_name: string;
+  test_dataset_version: string;
+  task_type: string;
+  task_status: string;
+  record_id: string;
+  params: { confidence?: number; iou?: number; warmup_discard?: number } | null;
+  map50: number | null;
+  map50_95: number | null;
+  precision: number | null;
+  recall: number | null;
+  f1: number | null;
+  accuracy: number | null;
+  mae: number | null;
+  p95_latency_ms: number | null;
+  runs: number;
+  created_at: string;
+}
+
 export interface TestRecordDetail extends TestRecordSummary {
   /** 人工复核口径(未复核时为 null);结构同 metrics_auto。 */
   metrics_reviewed: TestRecordDetail["metrics_auto"] | null;
