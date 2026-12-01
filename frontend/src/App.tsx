@@ -1527,7 +1527,7 @@ export function AnnotationView(props: { dataset: Dataset; image: ImageItem; imag
                 <Typography.Text type="secondary" style={{ fontSize: 11 }}>已选 {batchImageIds.length} 张</Typography.Text>
                 <Space size={4}>
                   <AntdButton size="small" type="primary" danger disabled={props.busy || !batchImageIds.length} onClick={() => void removeBatchImages()}>删除所选 {batchImageIds.length || ""} 张</AntdButton>
-                  <AntdButton size="small" disabled={props.busy} onClick={() => setBatchImageIds(imageList.items.map((item) => item.id))}>全选本页</AntdButton>
+                  <AntdButton size="small" disabled={props.busy} onClick={() => setBatchImageIds(Array.from(new Set([...batchImageIds, ...imageList.items.map((item) => item.id)])))}>全选本页</AntdButton>
                   <AntdButton size="small" disabled={props.busy || !batchImageIds.length} onClick={() => setBatchImageIds([])}>清空</AntdButton>
                 </Space>
               </div>
