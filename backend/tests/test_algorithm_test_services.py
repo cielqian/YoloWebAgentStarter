@@ -750,3 +750,81 @@ def test_validate_service_callback_mode(client: TestClient, seeded, tmp_path: Pa
     assert body["callback_payload"] and body["callback_payload"]["requestId"]
     assert body["raw_response"] == {"code": 200}  # 回调模式下原始返回 = ACK 应答体
     # 回调模式:延迟删除临时目录(2 分钟后),不影响断言
+
+
+def test_redeploy_backfills_missing_container_name_and_port(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """直插/历史数据的兜底:空容器名与空宿主端口在重部署时自动补齐,spec 始终合法。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+
+    # 模拟直插数据:清空容器名与宿主端口(服务回到可重部署的终态)
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        from app.core.models import AlgorithmService
+
+        service = session.get(AlgorithmService, service_id)
+        config = dict(service.deploy_config)
+        config["container_name"] = ""
+        config["host_port"] = None
+        service.deploy_config = config
+        service.port = None
+        service.status = "stopped"
+        session.commit()
+
+    # 覆盖 fixture 的 setdefault 桩(只记首次 create),改为记录最新一次重部署的 spec
+    def recording_create(node, spec):  # noqa: ANN001, ANN202
+        fake_agent["calls"]["create"] = spec
+        return {"service_id": spec["service_id"], "status": "pending"}
+    monkeypatch.setattr(remote_client, "create_service", recording_create)
+
+    response = client.post(f"/api/algorithm-test/services/{service_id}/redeploy")
+    assert response.status_code == 200, response.text
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+
+    spec = fake_agent["calls"]["create"]
+    # 容器名与宿主端口都已兜底生成,agent 侧校验可通过
+    assert spec["name"] and spec["name"] != ""
+    assert 1 <= spec["host_port"] <= 65535
+    assert spec["network"] is None
+    # 兜底值已回写服务配置,下次部署不再重复分配
+    with session_factory() as session:
+        service = session.get(AlgorithmService, service_id)
+        assert service.deploy_config["container_name"] == spec["name"]
+        assert service.port == spec["host_port"]
+
+
+def test_redeploy_network_mode_spec_carries_network(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
+    """网络模式(macvlan):spec 携带 network,宿主端口口径 = 容器端口(不做端口映射)。"""
+
+    _configure_settings(client, tmp_path, monkeypatch)
+    node_id = _add_node(client, monkeypatch)
+    service_id = _create_running_service(client, fake_agent, node_id)
+
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        from app.core.models import AlgorithmService
+
+        service = session.get(AlgorithmService, service_id)
+        config = dict(service.deploy_config)
+        config["network"] = "algonet"
+        service.deploy_config = config
+        service.status = "stopped"
+        session.commit()
+
+    # 覆盖 fixture 的 setdefault 桩(只记首次 create),改为记录最新一次重部署的 spec
+    def recording_create(node, spec):  # noqa: ANN001, ANN202
+        fake_agent["calls"]["create"] = spec
+        return {"service_id": spec["service_id"], "status": "pending"}
+    monkeypatch.setattr(remote_client, "create_service", recording_create)
+
+    response = client.post(f"/api/algorithm-test/services/{service_id}/redeploy")
+    assert response.status_code == 200, response.text
+    payload = _wait_status(client, service_id, {"running", "failed"})
+    assert payload["status"] == "running", payload
+
+    spec = fake_agent["calls"]["create"]
+    assert spec["network"] == "algonet"
+    assert spec["host_port"] == spec["container_port"]

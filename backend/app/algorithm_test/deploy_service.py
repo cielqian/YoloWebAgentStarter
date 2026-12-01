@@ -623,11 +623,27 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
                 raise ValidationError("algorithm_name_missing", "该服务未配置算法服务名(旧版按模型部署的服务),请在编辑里填写后重新部署。")
             node = find_node(settings, service.node_id)
             host_port = int(service.port or 0)
-            config = service.deploy_config
+            # 先拷贝再改:JSON 列的原地修改会污染 ORM 的旧值快照,导致变更不被落库
+            config = dict(service.deploy_config or {})
             # 容器名兜底:新建路径会生成,但直插/历史数据可能为空——空名会被
-            # agent 以 spec.name 非法容器名拒绝;生成后回写服务配置
+            # agent 以 spec.name 非法容器名拒绝
+            mutated = False
             if not str(config.get("container_name") or "").strip():
                 config["container_name"] = f"ywa-{new_id('svc')[:12]}"
+                mutated = True
+            network = str(config.get("network") or "").strip()
+            if network:
+                # 网络模式(macvlan 等):不做宿主端口映射,记录口径与创建路径一致 = 容器端口
+                host_port = int(config.get("container_port") or _DEFAULT_CONTAINER_PORT)
+            elif not 1 <= host_port <= 65535:
+                # 宿主端口兜底:直插/历史数据可能没有端口——分配一个
+                # (agent 对 spec.host_port 强校验 1-65535)
+                host_port = _allocate_port(session, settings, node, None)
+            if config.get("host_port") != host_port or int(service.port or 0) != host_port:
+                config["host_port"] = host_port
+                mutated = True
+            if mutated:
+                service.port = host_port
                 service.deploy_config = config
                 session.commit()
         _append_deploy_log(session_factory, service_id, (
@@ -692,6 +708,7 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             "start_cmd": config["start_cmd"],
             "gpu_device": config.get("gpu_device"),
             "restart_policy": config["restart_policy"],
+            "network": network or None,
             "env": env,
             "health_timeout_s": config["health_timeout_s"],
         }
