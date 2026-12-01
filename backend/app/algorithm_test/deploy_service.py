@@ -624,6 +624,12 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
             node = find_node(settings, service.node_id)
             host_port = int(service.port or 0)
             config = service.deploy_config
+            # 容器名兜底:新建路径会生成,但直插/历史数据可能为空——空名会被
+            # agent 以 spec.name 非法容器名拒绝;生成后回写服务配置
+            if not str(config.get("container_name") or "").strip():
+                config["container_name"] = f"ywa-{new_id('svc')[:12]}"
+                service.deploy_config = config
+                session.commit()
         _append_deploy_log(session_factory, service_id, (
             f"开始部署:算法={algo_name} 节点={node.get('name')} 镜像={config['base_image']}"
             f" 宿主端口={host_port} 容器名={config['container_name']}"
