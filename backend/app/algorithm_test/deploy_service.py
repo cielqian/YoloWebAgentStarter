@@ -772,6 +772,10 @@ def _deploy_job(session_factory: sessionmaker[Session], storage: Storage, settin
                     f"(复用宿主机网络 {config.get('network')},不走宿主端口映射)"
                 ))
             else:
+                # 桥接模式:接口地址 = 节点IP:宿主端口。创建流程在建服务时就写好了
+                # host,但直插/历史数据的 host 可能为空——部署成功后统一回写,
+                # 否则任务快照的 {{host}} 解析不出来,调用直接 ConnectError
+                update(host=_node_host(node), port=host_port)
                 _append_deploy_log(session_factory, service_id, f"部署完成,服务已运行:http://{_node_host(node)}:{host_port}")
         else:
             _append_deploy_log(session_factory, service_id, f"部署失败:{error}")

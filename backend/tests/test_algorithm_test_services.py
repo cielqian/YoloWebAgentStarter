@@ -789,11 +789,12 @@ def test_redeploy_backfills_missing_container_name_and_port(client: TestClient, 
     assert spec["name"] and spec["name"] != ""
     assert 1 <= spec["host_port"] <= 65535
     assert spec["network"] is None
-    # 兜底值已回写服务配置,下次部署不再重复分配
+    # 兜底值已回写服务配置与接口地址(host 同步回写,任务快照才能解析 {{host}})
     with session_factory() as session:
         service = session.get(AlgorithmService, service_id)
         assert service.deploy_config["container_name"] == spec["name"]
         assert service.port == spec["host_port"]
+        assert service.host
 
 
 def test_redeploy_network_mode_spec_carries_network(client: TestClient, seeded, fake_agent, tmp_path: Path, monkeypatch) -> None:
