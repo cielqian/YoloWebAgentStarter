@@ -450,7 +450,7 @@ describe("AnnotationView image batch delete", () => {
     const items = () => Array.from(document.body.querySelectorAll<HTMLButtonElement>(".annotation-image-item"));
     expect(items().length).toBe(2);
 
-    const batchToggle = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "多选");
+    const batchToggle = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "多选删除");
     act(() => { batchToggle?.click(); });
 
     // 多选模式下点两张图片 = 勾选,不切换图片
@@ -467,7 +467,25 @@ describe("AnnotationView image batch delete", () => {
     expect(onDeleteImages).toHaveBeenCalledWith([image.id, secondImage.id]);
     // 删除成功后退出多选
     await act(async () => {});
-    expect(Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).some((btn) => btn.textContent === "多选")).toBe(true);
+    expect(Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).some((btn) => btn.textContent === "多选删除")).toBe(true);
+  });
+
+  it("select-page appends to existing selection instead of replacing", async () => {
+    const onDeleteImages = vi.fn().mockResolvedValue(true);
+    serveImages([image, secondImage]);
+    act(() => {
+      root?.render(<AnnotationView dataset={{ ...dataset, image_count: 2 }} image={image} classes={classes} annotations={[]} activeClassId="cls-1" onClassChange={vi.fn()} onBack={vi.fn()} onSave={vi.fn()} onSam={vi.fn()} onSamPoints={vi.fn()} busy={false} onDeleteImages={onDeleteImages} />);
+    });
+    await settle();
+
+    const batchToggle = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "多选删除");
+    act(() => { batchToggle?.click(); });
+    // 先勾第一张,再「全选本页」:追加合并(跨页选择不被冲掉),两张都在选中集合
+    const items = () => Array.from(document.body.querySelectorAll<HTMLButtonElement>(".annotation-image-item"));
+    act(() => { items()[0]?.click(); });
+    const selectAll = Array.from(document.body.querySelectorAll<HTMLButtonElement>("button")).find((btn) => btn.textContent === "全选本页");
+    act(() => { selectAll?.click(); });
+    expect(document.body.querySelectorAll(".annotation-image-item.batch-checked").length).toBe(2);
   });
 });
 
