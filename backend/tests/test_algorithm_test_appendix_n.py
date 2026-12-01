@@ -153,6 +153,16 @@ def test_callback_mode_task_end_to_end(client: TestClient, monkeypatch) -> None:
     assert first_pred["bbox"] == [10.0, 10.0, 40.0, 40.0]
     assert callback_registry.pending_count() == 0
 
+    # 每图详情:请求参数(渲染后的真实调用)与回调结果(回调体原文)留存
+    detail = client.get(f"/api/algorithm-test/records/{records[0]['id']}/images/{ok_items[0]['id']}/detail").json()
+    assert detail["response_mode"] == "callback"
+    assert detail["request_payload"]["method"] == "POST"
+    assert detail["request_payload"]["url"].endswith("/picAnalyse")
+    request_body = detail["request_payload"]["body"]
+    assert request_body["objectList"][0]["imageUrlList"][0].startswith("/AnalyseData/ywa_tmp_")
+    assert detail["response_payload"]["requestId"] == request_body["requestId"]
+    assert detail["response_payload"]["resultList"][0]["objectId"] == "p1"
+
 
 def test_callback_timeout_marks_failed(client: TestClient, monkeypatch) -> None:
     _seed(client)
@@ -537,6 +547,14 @@ def test_point_status_task_end_to_end(client: TestClient, monkeypatch) -> None:
         assert prediction["bbox"] == [10.0, 10.0, 40.0, 40.0] or prediction["bbox"] == [200.0, 200.0, 40.0, 40.0]
         labels[prediction["annotation_id"]] = prediction["label"]
     assert labels == {"tann-on": "亮", "tann-off": "灭"}
+
+    # 每点位详情:请求参数(objectId/点位图)与回调结果留存
+    point_detail = client.get(f"/api/algorithm-test/records/{record_id}/images/{images['items'][0]['id']}/detail").json()
+    assert point_detail["response_mode"] == "callback"
+    assert point_detail["request_payload"]["body"]["objectList"][0]["objectId"] in ("tann-on", "tann-off")
+    assert point_detail["request_payload"]["body"]["objectList"][0]["typeList"] == ["light"]
+    assert point_detail["request_payload"]["body"]["objectList"][0]["imageUrlList"][0].startswith("/AnalyseData/ywa_tmp_")
+    assert point_detail["response_payload"]["resultList"][0]["results"][0]["value"] in ("1", "2")
     # 逐点位 CSV
     csv_response = client.get(f"/api/algorithm-test/records/{record_id}/images-metrics.csv")
     assert csv_response.status_code == 200

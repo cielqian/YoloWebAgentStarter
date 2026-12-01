@@ -738,6 +738,9 @@ export interface ReviewImageDetail {
   status: string;
   latency_ms: number | null;
   predictions: Array<{ label: string; score: number; bbox: number[] | null; polygon: [number, number][] | null }>;
+  request_payload: { url?: string; method?: string; headers?: Record<string, string>; body?: unknown } | null;
+  response_payload: unknown;
+  response_mode?: string;
   reviewed: boolean;
   review_marks: ReviewMark[];
   ground_truth: ReviewGroundTruth[];

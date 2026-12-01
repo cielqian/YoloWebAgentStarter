@@ -139,6 +139,14 @@ def test_task_full_flow_produces_record_with_metrics(client: TestClient, monkeyp
     assert images["total"] == 4
     assert all(item["status"] == "ok" for item in images["items"])
 
+    # 每图详情:请求参数(渲染后的真实调用)与同步响应留存
+    detail = client.get(f"/api/algorithm-test/records/{summary['id']}/images/{images['items'][0]['id']}/detail").json()
+    assert detail["response_mode"] == "sync"
+    assert detail["request_payload"]["method"] == "POST"
+    assert detail["request_payload"]["url"] == "http://127.0.0.1:1/picAnalyse"
+    assert detail["request_payload"]["body"]["requestId"]
+    assert detail["response_payload"]["detections"][0]["label"] == "crack"
+
     # 数据集解锁
     dataset = client.get("/api/algorithm-test/datasets/tds1").json()
     assert dataset["status"] == "ready"
@@ -160,6 +168,13 @@ def test_task_with_call_failures_records_and_completes(client: TestClient, monke
     assert statuses == ["call_failed", "call_failed", "ok", "ok"]
     record = client.get(f"/api/algorithm-test/records/{records[0]['id']}").json()
     assert record["latency_stats"]["samples"] == 2
+
+    # 调用失败的行也留存请求参数(排查请求是否组装正确),响应为空
+    failed = next(item for item in images["items"] if item["status"] == "call_failed")
+    detail = client.get(f"/api/algorithm-test/records/{records[0]['id']}/images/{failed['id']}/detail").json()
+    assert detail["request_payload"]["url"] == "http://127.0.0.1:1/picAnalyse"
+    assert detail["request_payload"]["body"]["requestId"]
+    assert detail["response_payload"] is None
 
 
 def test_delete_task_removes_records_and_refuses_active(client: TestClient, monkeypatch) -> None:

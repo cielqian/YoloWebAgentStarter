@@ -58,6 +58,7 @@ export function TestTaskView() {
   const [createOpen, setCreateOpen] = useState(false);
   const [recordDetail, setRecordDetail] = useState<TestRecordDetail | null>(null);
   const [reviewTarget, setReviewTarget] = useState<{ recordId: string; detail: ReviewImageDetail } | null>(null);
+  const [resultDetail, setResultDetail] = useState<ReviewImageDetail | null>(null);
   const [compareResult, setCompareResult] = useState<RecordCompareResult | null>(null);
   const [selectedRecordIds, setSelectedRecordIds] = useState<string[]>([]);
   const [form] = Form.useForm();
@@ -116,6 +117,10 @@ export function TestTaskView() {
 
   const openReview = async (recordId: string, imageResultId: string) => {
     await run(async () => setReviewTarget({ recordId, detail: await api.getReviewImageDetail(recordId, imageResultId) }));
+  };
+
+  const openResultDetail = async (recordId: string, imageResultId: string) => {
+    await run(async () => setResultDetail(await api.getReviewImageDetail(recordId, imageResultId)));
   };
 
   const runCompare = async () => {
@@ -289,11 +294,16 @@ export function TestTaskView() {
           <RecordDetail
             record={recordDetail}
             onOpenReview={(imageResultId) => void openReview(recordDetail.id, imageResultId)}
+            onOpenDetail={(imageResultId) => void openResultDetail(recordDetail.id, imageResultId)}
             onFinishReview={() => void finishReview(recordDetail.id)}
             busy={busy}
           />
         )}
       </Drawer>
+
+      {resultDetail && (
+        <ResultDetailModal detail={resultDetail} onClose={() => setResultDetail(null)} />
+      )}
 
       {reviewTarget && (
         <ReviewModal
@@ -315,7 +325,7 @@ export function TestTaskView() {
   );
 }
 
-function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: TestRecordDetail; onOpenReview: (imageResultId: string) => void; onFinishReview: () => void; busy: boolean }) {
+function RecordDetail({ record, onOpenReview, onOpenDetail, onFinishReview, busy }: { record: TestRecordDetail; onOpenReview: (imageResultId: string) => void; onOpenDetail: (imageResultId: string) => void; onFinishReview: () => void; busy: boolean }) {
   const [images, setImages] = useState<TestRecordImage[]>([]);
   const [scope, setScope] = useState<"auto" | "reviewed">("auto");
   const latency = record.latency_stats;
@@ -541,16 +551,83 @@ function RecordDetail({ record, onOpenReview, onFinishReview, busy }: { record: 
                 {item.predictions.map((pred) => `${pred.label} ${pred.score.toFixed(2)}`).join(" · ") || "—"}
               </Typography.Text>
             ) },
-            { title: "复核", key: "review", width: 110, render: (_, item: TestRecordImage) => item.status === "ok" ? (
+            { title: "操作", key: "actions", width: 130, render: (_, item: TestRecordImage) => (
               <Space size={4}>
-                {item.reviewed && <AntdTag color="blue">已复核</AntdTag>}
-                <AntdButton type="link" size="small" onClick={() => onOpenReview(item.id)}>复核</AntdButton>
+                <AntdButton type="link" size="small" onClick={() => onOpenDetail(item.id)}>详情</AntdButton>
+                {item.status === "ok" && (
+                  <Space size={4}>
+                    {item.reviewed && <AntdTag color="blue">已复核</AntdTag>}
+                    <AntdButton type="link" size="small" onClick={() => onOpenReview(item.id)}>复核</AntdButton>
+                  </Space>
+                )}
               </Space>
-            ) : null },
+            ) },
           ]}
         />
       </Card>
     </div>
+  );
+}
+
+/** 请求参数 JSON 展示块:首行 method + URL,其后 headers/body。 */
+function RequestPayloadBlock({ payload }: { payload: ReviewImageDetail["request_payload"] }) {
+  if (!payload) return null;
+  const lines = [`${payload.method || "POST"} ${payload.url || ""}`];
+  if (payload.headers && Object.keys(payload.headers).length > 0) lines.push(JSON.stringify(payload.headers));
+  lines.push(JSON.stringify(payload.body ?? {}, null, 2));
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Typography.Text strong>请求参数</Typography.Text>
+      <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 260, overflow: "auto", margin: "4px 0 0" }}>
+        {lines.join("\n")}
+      </pre>
+    </div>
+  );
+}
+
+/** 响应/回调结果 JSON 展示块;回调模式标签为「回调结果」。 */
+function ResponsePayloadBlock({ payload, mode }: { payload: unknown; mode?: string }) {
+  if (payload == null) return null;
+  return (
+    <div style={{ marginTop: 12 }}>
+      <Typography.Text strong>{mode === "callback" ? "回调结果" : "响应结果"}</Typography.Text>
+      <pre style={{ background: "#f6f8fa", padding: 8, borderRadius: 6, fontSize: 12, maxHeight: 300, overflow: "auto", margin: "4px 0 0" }}>
+        {JSON.stringify(payload, null, 2)}
+      </pre>
+    </div>
+  );
+}
+
+/** 每图结果详情:状态/延迟 + 图片 + 预测 + 请求参数与回调结果。 */
+function ResultDetailModal({ detail, onClose }: { detail: ReviewImageDetail; onClose: () => void }) {
+  return (
+    <Modal title={`每图结果 · ${detail.test_image_id.slice(-8)}`} open onCancel={onClose} footer={null} width={860}>
+      <Space size={16} style={{ marginBottom: 8 }}>
+        {detail.status === "ok" ? <AntdTag color="green">ok</AntdTag> : <AntdTag color="red">{detail.status}</AntdTag>}
+        {detail.latency_ms != null && <Typography.Text type="secondary">延迟 {detail.latency_ms} ms</Typography.Text>}
+        {detail.response_mode === "callback" && <AntdTag>附录N 回调模式</AntdTag>}
+      </Space>
+      {detail.image_url && (
+        <div style={{ border: "1px solid #e5e7eb", borderRadius: 8, overflow: "hidden", maxWidth: "100%" }}>
+          <img src={apiUrl(detail.image_url)} alt="" style={{ maxWidth: "100%", display: "block" }} />
+        </div>
+      )}
+      {detail.predictions.length > 0 && (
+        <div style={{ marginTop: 12 }}>
+          <Typography.Text strong>预测</Typography.Text>
+          <Typography.Text type="secondary" style={{ fontSize: 12, marginLeft: 8 }}>
+            {detail.predictions.map((pred) => `${pred.label} ${pred.score.toFixed(2)}`).join(" · ")}
+          </Typography.Text>
+        </div>
+      )}
+      <RequestPayloadBlock payload={detail.request_payload} />
+      <ResponsePayloadBlock payload={detail.response_payload} mode={detail.response_mode} />
+      {detail.request_payload == null && detail.response_payload == null && (
+        <Typography.Text type="secondary" style={{ display: "block", marginTop: 12 }}>
+          该结果没有留存请求/响应数据(旧版本记录或未发起调用)。
+        </Typography.Text>
+      )}
+    </Modal>
   );
 }
 
@@ -681,6 +758,8 @@ function ReviewModal({ recordId, detail, busy, onClose, onSubmitted }: {
           );
         })}
       </div>
+      <RequestPayloadBlock payload={detail.request_payload} />
+      <ResponsePayloadBlock payload={detail.response_payload} mode={detail.response_mode} />
     </Modal>
   );
 }

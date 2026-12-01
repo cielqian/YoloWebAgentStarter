@@ -894,10 +894,12 @@ def get_record_image_detail(record_id: str, image_result_id: str, session: Sessi
     from app.core.models import AlgorithmTestImageResult as ResultModel
     from app.core.models import TestAnnotation, TestClassLabel, TestImage as TestImageModel
 
-    test_review.get_record(session, record_id)
+    record = test_review.get_record(session, record_id)
     result = session.get(ResultModel, image_result_id)
     if result is None or result.record_id != record_id:
         raise NotFoundError("algorithm_test_record_image_not_found", "Image result was not found in this record.")
+    task = session.get(AlgorithmTestTask, record.task_id)
+    response_mode = str(((task.snapshot or {}).get("deploy_config") or {}).get("response_mode") or "sync") if task else "sync"
     image = session.get(TestImageModel, result.test_image_id)
     annotations = list(
         session.scalars(
@@ -920,6 +922,9 @@ def get_record_image_detail(record_id: str, image_result_id: str, session: Sessi
         "status": result.status,
         "latency_ms": result.latency_ms,
         "predictions": result.predictions,
+        "request_payload": result.request_payload,
+        "response_payload": result.response_payload,
+        "response_mode": response_mode,
         "reviewed": result.reviewed,
         "review_marks": [
             {"target": mark.target, "target_index": mark.target_index, "mark": mark.mark, "note": mark.note}
@@ -1020,12 +1025,14 @@ def pic_analyse_ret_notify(payload: dict, session: Session = Depends(get_session
         result.predictions = detections
         result.status = "ok"
         result.error = None
+        result.response_payload = payload if isinstance(payload, dict) else None
         session.commit()
         callback_registry.resolve(request_id)
         return {"code": 200}
     except ValidationError as exc:
         result.status = "call_failed"
         result.error = exc.message
+        result.response_payload = payload if isinstance(payload, dict) else None
         session.commit()
         callback_registry.resolve(request_id)
         return {"code": 200}

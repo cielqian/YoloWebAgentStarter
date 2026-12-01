@@ -18,6 +18,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session, sessionmaker
 
 from app.algorithm_test import deploy_service, service_invoke
+from app.algorithm_test.jsonpath import render_request
 from app.algorithm_test.metrics import (
     DetectionInput,
     GroundTruthInput,
@@ -355,6 +356,19 @@ def _stage_images(factory: sessionmaker[Session], task_id: str) -> list[str]:
         )
 
 
+def _render_request_payload(request_config: dict, context: dict[str, str]) -> dict[str, Any]:
+    """渲染一次调用的请求快照(每图结果展示用):url/method/headers/body。
+
+    渲染失败不影响执行——快照留空,真实调用照常报错并落到 error。
+    """
+
+    try:
+        url, headers, body, _skipped = render_request(request_config, context)
+        return {"url": url, "method": str(request_config.get("method") or "POST"), "headers": headers, "body": body}
+    except Exception:  # noqa: BLE001 - 展示性字段,不因快照失败中断任务
+        return {}
+
+
 def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Settings, task_id: str, record_id: str, image_ids: list[str], cancel_event: threading.Event, ftp_tmp_dir: str) -> list[float]:
     """running:逐张分发到本次执行的临时 FTP 目录 + 调用(同步解析或附录N 回调等待);返回成功调用的延迟列表。"""
 
@@ -414,6 +428,7 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
             )
             callback_event = None
             request_id = context.get("request_id") or ""
+            request_payload = _render_request_payload(snapshot.get("request_config") or {}, context)
             result_kwargs: dict = {}
             if response_mode == "callback":
                 from app.algorithm_test import callback_registry
@@ -427,6 +442,7 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
                     request_id=request_id,
                     status="ok",
                     predictions=[],
+                    request_payload=request_payload,
                 ))
                 session.commit()
             try:
@@ -458,9 +474,11 @@ def _call_images(factory: sessionmaker[Session], storage: Storage, settings: Set
                         "error": error_text,
                         "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
                         "predictions": detections,
+                        "request_payload": request_payload,
+                        "response_payload": _payload if isinstance(_payload, (dict, list)) else None,
                     }
             except ValidationError as exc:
-                result_kwargs = {"status": "call_failed", "error": exc.message}
+                result_kwargs = {"status": "call_failed", "error": exc.message, "request_payload": request_payload}
             finally:
                 if callback_event is not None:
                     from app.algorithm_test import callback_registry
@@ -575,6 +593,7 @@ def _run_point_image(
             port=snapshot.get("port"),
         )
         request_id = context.get("request_id") or ""
+        request_payload = _render_request_payload(snapshot.get("request_config") or {}, context)
         callback_event = None
         result_kwargs: dict = {}
         if response_mode == "callback":
@@ -583,6 +602,7 @@ def _run_point_image(
             session.add(AlgorithmTestImageResult(
                 id=new_id("air"), record_id=record_id, test_image_id=image.id,
                 request_id=request_id, status="ok", predictions=[dict(placeholder)],
+                request_payload=request_payload,
             ))
             session.commit()
         try:
@@ -613,9 +633,11 @@ def _run_point_image(
                     "error": error_text,
                     "latency_ms": round(latency_ms, 2) if latency_ms is not None else None,
                     "predictions": detections,
+                    "request_payload": request_payload,
+                    "response_payload": _payload if isinstance(_payload, (dict, list)) else None,
                 }
         except ValidationError as exc:
-            result_kwargs = {"status": "call_failed", "error": exc.message}
+            result_kwargs = {"status": "call_failed", "error": exc.message, "request_payload": request_payload}
         finally:
             if callback_event is not None:
                 callback_registry.discard(request_id)

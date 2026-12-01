@@ -787,6 +787,9 @@ class AlgorithmTestImageResult(Base, TimestampMixin):
     # 解析出的原始预测 [{label,score,bbox/polygon}] 与匹配明细 [{pred_idx,gt_idx,iou,outcome}]
     predictions: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
     matches: Mapped[list] = mapped_column(JSON, default=list, nullable=False)
+    # 渲染后的调用请求 {url,method,headers,body} 与原始响应(同步应答体/附录N 回调体)
+    request_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    response_payload: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     reviewed: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
