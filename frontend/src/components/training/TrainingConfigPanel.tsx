@@ -20,7 +20,6 @@ import type { BaseWeight, Dataset, DatasetVersion, TaskType } from "../../types"
 import {
   BATCH_OPTIONS,
   IMG_SIZE_OPTIONS,
-  PRESETS,
   modelChoicesFor,
   taskTypeLabel,
   type PresetId,
@@ -247,7 +246,7 @@ export function TrainingConfigPanel({
                 </AntdSpace.Compact>
                 <AntdSpace.Compact block>
                   <AntdSpace.Addon>早停轮数（patience）</AntdSpace.Addon>
-                  <AntdInput value={form.patience} placeholder={String(PRESETS.balanced.patience)} onChange={(e) => setForm((prev) => ({ ...prev, patience: e.target.value }))} />
+                  <AntdInput value={form.patience} placeholder="默认" onChange={(e) => setForm((prev) => ({ ...prev, patience: e.target.value }))} />
                 </AntdSpace.Compact>
                 <AntdSpace.Compact block>
                   <AntdSpace.Addon>加载线程（workers）</AntdSpace.Addon>
