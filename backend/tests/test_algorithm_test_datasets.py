@@ -213,3 +213,91 @@ def test_image_file_and_thumbnail(client: TestClient) -> None:
     thumb = client.get(f"/api/algorithm-test/images/{image_id}/thumbnail")
     assert thumb.status_code == 200
     assert thumb.headers["content-type"] == "image/jpeg"
+
+def _seed_source_pool(client: TestClient, file_names: list[str]) -> str:
+    """建一个数据源:直接写库 + 写文件(绕开数据源上传接口,聚焦同步口径)。
+
+    图片内容按文件名哈希着色,保证每张内容不同;返回数据源 id。
+    """
+
+    from app.core.models import SourceDataset, SourceImage
+
+    session_factory = client.app.state.database.session_factory
+    storage = client.app.state.storage
+    source_id = "src-pool"
+    with session_factory() as session:
+        session.add(SourceDataset(id=source_id, name="升压站素材池", description=None))
+        for index, file_name in enumerate(file_names):
+            palette = ["#4477aa", "#aa4444", "#44aa77", "#aa7744", "#7744aa"]
+            content = png_bytes(palette[index % len(palette)])
+            storage_name = f"simg{index}.png"
+            path = storage.source_image_path(source_id, storage_name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content)
+            session.add(SourceImage(
+                id=f"simg-{index}", source_dataset_id=source_id, file_name=file_name,
+                storage_name=storage_name, width=60, height=40, size_bytes=len(content), source_type="upload",
+            ))
+        session.commit()
+    return source_id
+
+
+def _tag_source_images(client: TestClient, source_id: str, tag_name: str, tagged_image_ids: list[str], value: str | None = None) -> str:
+    """给数据源图片打标签(枚举标签可带取值),返回标签 id。"""
+
+    from app.core.models import SourceImageTag, SourceTag
+
+    session_factory = client.app.state.database.session_factory
+    with session_factory() as session:
+        tag = SourceTag(id=f"stag-{tag_name}", source_dataset_id=source_id, name=tag_name, color="#3157d5", values=["强", "弱"] if value else None)
+        session.add(tag)
+        for image_id in tagged_image_ids:
+            session.add(SourceImageTag(image_id=image_id, tag_id=tag.id, value=value))
+        session.commit()
+        return tag.id
+
+
+def test_sync_images_from_source_with_tag_filter(client: TestClient) -> None:
+    """从数据源同步:全部同步 + 标签筛选 + 重复去重;不影响数据源原图;锁定集拒收。"""
+
+    from sqlalchemy import select
+
+    from app.core.models import SourceImage, SourceTag, TestDataset
+
+    session_factory = client.app.state.database.session_factory
+    storage = client.app.state.storage
+    source_id = _seed_source_pool(client, ["day-1.png", "day-2.png", "night-1.png"])
+    with session_factory() as session:
+        day_ids = list(session.scalars(select(SourceImage.id).where(SourceImage.file_name.like("day-%"))))
+    assert len(day_ids) == 2
+    tag_id = _tag_source_images(client, source_id, "光线", day_ids, value="强")
+
+    dataset = create_test_dataset(client, name="同步-安防测试集", task_type="detect")
+
+    # 1) 全部同步
+    result = client.post(f"/api/algorithm-test/datasets/{dataset['id']}/images/from-source", json={"source_dataset_id": source_id}).json()
+    assert result == {"imported": 3, "duplicates": 0, "skipped": 0}
+    listed = client.get("/api/algorithm-test/datasets").json()
+    target = next(item for item in listed if item["id"] == dataset["id"])
+    assert target["image_count"] == 3
+
+    # 2) 标签筛选(光线=强)再次同步:命中的两张已入库 → 全部计为重复
+    result = client.post(f"/api/algorithm-test/datasets/{dataset['id']}/images/from-source", json={
+        "source_dataset_id": source_id, "tag_ids": [tag_id], "tag_match": "all", "tag_values": {tag_id: "强"},
+    }).json()
+    assert result == {"imported": 0, "duplicates": 2, "skipped": 0}
+
+    # 3) 数据源原图保留
+    with session_factory() as session:
+        assert len(list(session.scalars(select(SourceImage.id).where(SourceImage.source_dataset_id == source_id)))) == 3
+    assert storage.source_image_path(source_id, "simg0.png").exists()
+
+    # 4) 不存在的数据源 → 404
+    assert client.post(f"/api/algorithm-test/datasets/{dataset['id']}/images/from-source", json={"source_dataset_id": "no-such"}).status_code == 404
+
+    # 5) 锁定中的测试数据集不可同步
+    locked = create_test_dataset(client, name="锁定集", task_type="detect")
+    with session_factory() as session:
+        session.get(TestDataset, locked["id"]).status = "locked"
+        session.commit()
+    assert client.post(f"/api/algorithm-test/datasets/{locked['id']}/images/from-source", json={"source_dataset_id": source_id}).status_code == 409

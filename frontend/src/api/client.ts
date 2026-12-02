@@ -444,6 +444,8 @@ export const api = {
     files.forEach((file) => form.append("files", file));
     return uploadForm<{ imported: number; items: TestImage[]; duplicates: string[] }>(`/api/algorithm-test/datasets/${testDatasetId}/images/upload`, form, onProgress);
   },
+  syncTestImagesFromSource: (testDatasetId: string, payload: { source_dataset_id: string; tag_ids?: string[]; tag_match?: "all" | "any"; tag_values?: Record<string, string> }) =>
+    request<{ imported: number; duplicates: number; skipped: number }>(`/api/algorithm-test/datasets/${testDatasetId}/images/from-source`, json(payload)),
   listTestImagesPage: (testDatasetId: string, offset: number, limit: number, filters: { status?: "" | "marked" | "unmarked"; anchor?: string } = {}) => {
     const params = new URLSearchParams({ offset: String(offset), limit: String(limit) });
     if (filters.status) params.set("status", filters.status);

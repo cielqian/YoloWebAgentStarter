@@ -154,6 +154,22 @@ class TestUploadResponse(BaseModel):
     items: list[TestImageResponse]
 
 
+class TestSourceImportRequest(BaseModel):
+    """从数据源同步图片到测试数据集:与开发数据集同一套标签筛选口径,无 split。"""
+
+    source_dataset_id: str
+    image_ids: list[str] | None = None
+    tag_ids: list[str] | None = None
+    tag_match: Literal["all", "any"] = "all"
+    tag_values: dict[str, str] | None = None
+
+
+class TestSourceImportResponse(BaseModel):
+    imported: int
+    duplicates: int
+    skipped: int
+
+
 class TestFtpImportCreate(BaseModel):
     """从 FTP 目录/压缩包异步建测试数据集。"""
 

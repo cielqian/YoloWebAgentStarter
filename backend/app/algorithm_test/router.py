@@ -41,6 +41,8 @@ from app.algorithm_test.schemas import (
     TestImageUpdate,
     TestTaskCreate,
     TestUploadResponse,
+    TestSourceImportRequest,
+    TestSourceImportResponse,
 )
 from app.algorithm_test import task_runner
 from app.algorithm_test import review as test_review
@@ -199,6 +201,28 @@ async def upload_images(
         uploads.append((file.filename or "image", content))
     items, duplicates = test_datasets.add_uploaded_test_images(session, storage, test_dataset_id, uploads)
     return TestUploadResponse(imported=len(items), duplicates=duplicates, items=[_image_response(item) for item in items])
+
+
+@router.post("/datasets/{test_dataset_id}/images/from-source", response_model=TestSourceImportResponse, status_code=201)
+def import_images_from_source(
+    test_dataset_id: str,
+    payload: TestSourceImportRequest,
+    session: Session = Depends(get_session),
+    storage: Storage = Depends(get_storage),
+) -> TestSourceImportResponse:
+    """从数据源同步:按标签筛选数据源图片复制进测试数据集(MD5 去重),不影响数据源原图。"""
+
+    imported, duplicates, skipped = test_datasets.add_test_images_from_source(
+        session,
+        storage,
+        test_dataset_id,
+        payload.source_dataset_id,
+        image_ids=payload.image_ids,
+        tag_ids=payload.tag_ids,
+        tag_match=payload.tag_match,
+        tag_values=payload.tag_values,
+    )
+    return TestSourceImportResponse(imported=imported, duplicates=duplicates, skipped=skipped)
 
 
 @router.get("/datasets/{test_dataset_id}/images", response_model=TestImagePage)

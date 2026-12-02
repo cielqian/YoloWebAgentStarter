@@ -34,6 +34,8 @@ import type {
   ClassLabel,
   FtpEntry,
   ImageItem,
+  SourceDataset,
+  SourceTag,
   TestAnnotation,
   TestClassLabel,
   TestDataset,
@@ -297,6 +299,18 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     setUploadProgress(null);
   };
 
+  /** 从数据源同步完成:收起弹窗、刷新列表并给出结果提示(与上传同一套收尾)。 */
+  const syncFromSource = async (dataset: TestDataset, result: { imported: number; duplicates: number; skipped: number }) => {
+    await run(async () => {
+      setUploadTarget(undefined);
+      await refreshDatasets();
+      const parts = [`已从数据源同步 ${result.imported} 张图片到「${dataset.name}」`];
+      if (result.duplicates) parts.push(`${result.duplicates} 张重复被跳过`);
+      if (result.skipped) parts.push(`${result.skipped} 张读取失败被跳过`);
+      setNotice(`${parts.join("，")}。同步后即可进入「在线标注」标记预期结果。`);
+    });
+  };
+
   const createTestClass = async (name: string, color: string): Promise<ClassLabel | undefined> => {
     if (mode.kind !== "annotation") return undefined;
     try {
@@ -557,6 +571,7 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
         busy={busy}
         onClose={() => setUploadTarget(undefined)}
         onSubmit={(files) => uploadTarget && void uploadFiles(uploadTarget, files)}
+        onSynced={(result) => uploadTarget && void syncFromSource(uploadTarget, result)}
       />
 
       <FtpImportModal
@@ -693,40 +708,186 @@ function FtpImportModal({ open, busy, onClose, onSubmit }: { open: boolean; busy
   );
 }
 
-function UploadImagesModal({ dataset, busy, onClose, onSubmit }: { dataset: TestDataset | undefined; busy: boolean; onClose: () => void; onSubmit: (files: File[]) => void }) {
+function UploadImagesModal({ dataset, busy, onClose, onSubmit, onSynced }: {
+  dataset: TestDataset | undefined;
+  busy: boolean;
+  onClose: () => void;
+  onSubmit: (files: File[]) => void;
+  onSynced: (result: { imported: number; duplicates: number; skipped: number }) => void;
+}) {
   const [fileList, setFileList] = useState<Array<{ originFileObj?: File }>>([]);
-  useEffect(() => { if (!dataset) setFileList([]); }, [dataset]);
+  const [mode, setMode] = useState<"local" | "source">("local");
+  // 从数据源同步(与开发数据集同一套交互):数据源 → 标签筛选 → 数量预览 → 同步
+  const [sourceDatasets, setSourceDatasets] = useState<SourceDataset[]>([]);
+  const [sourceId, setSourceId] = useState("");
+  const [sourceTags, setSourceTags] = useState<SourceTag[]>([]);
+  const [sourceTagIds, setSourceTagIds] = useState<string[]>([]);
+  const [sourceTagValues, setSourceTagValues] = useState<Record<string, string>>({});
+  const [sourceTagMatch, setSourceTagMatch] = useState<"all" | "any">("all");
+  const [sourceTotal, setSourceTotal] = useState<number>();
+  const [sourceLoading, setSourceLoading] = useState(false);
+
+  useEffect(() => {
+    if (!dataset) {
+      setFileList([]);
+      setMode("local");
+      setSourceDatasets([]);
+      setSourceId("");
+      setSourceTags([]);
+      setSourceTagIds([]);
+      setSourceTagValues({});
+      setSourceTagMatch("all");
+      setSourceTotal(undefined);
+    }
+  }, [dataset]);
+
+  // 打开数据源模式时拉取数据源列表(sourceLoading 不进依赖:进去会让清理取消在途请求)
+  useEffect(() => {
+    if (mode !== "source" || sourceDatasets.length) return;
+    let cancelled = false;
+    setSourceLoading(true);
+    api.listSourceDatasets()
+      .then((items) => { if (!cancelled) { setSourceDatasets(items); setSourceId(items[0]?.id ?? ""); } })
+      .catch(() => { if (!cancelled) setSourceDatasets([]); })
+      .finally(() => { if (!cancelled) setSourceLoading(false); });
+    return () => { cancelled = true; };
+  }, [mode, sourceDatasets.length]);
+
+  // 选中数据源后拉取标签
+  useEffect(() => {
+    if (mode !== "source" || !sourceId) return;
+    let cancelled = false;
+    setSourceLoading(true);
+    api.listSourceTags(sourceId)
+      .then((tags) => { if (!cancelled) { setSourceTags(tags); setSourceTagIds([]); setSourceTagValues({}); } })
+      .catch(() => { if (!cancelled) setSourceTags([]); })
+      .finally(() => { if (!cancelled) setSourceLoading(false); });
+    return () => { cancelled = true; };
+  }, [mode, sourceId]);
+
+  // 标签筛选变化后统计匹配数量
+  useEffect(() => {
+    if (mode !== "source" || !sourceId) return;
+    let cancelled = false;
+    setSourceLoading(true);
+    api.listSourceImages(sourceId, { tagIds: sourceTagIds.length ? sourceTagIds : undefined, tagValues: sourceTagValues, tagMatch: sourceTagMatch, limit: 1 })
+      .then((page) => { if (!cancelled) setSourceTotal(page.total); })
+      .catch(() => { if (!cancelled) setSourceTotal(undefined); })
+      .finally(() => { if (!cancelled) setSourceLoading(false); });
+    return () => { cancelled = true; };
+  }, [mode, sourceId, sourceTagIds, sourceTagValues, sourceTagMatch]);
+
+  const startSourceSync = async () => {
+    if (!dataset || !sourceId) return;
+    const result = await api.syncTestImagesFromSource(dataset.id, {
+      source_dataset_id: sourceId,
+      tag_ids: sourceTagIds.length ? sourceTagIds : undefined,
+      tag_match: sourceTagMatch,
+      tag_values: Object.keys(sourceTagValues).length ? sourceTagValues : undefined,
+    });
+    onSynced(result);
+  };
+
   if (!dataset) return null;
   return (
     <Modal
       title={`上传测试图片 · ${dataset.name}`}
       open
       onCancel={onClose}
-      onOk={() => onSubmit(fileList.map((item) => item.originFileObj).filter((file): file is File => Boolean(file)))}
-      okText={`上传 ${fileList.length || ""} 张`}
-      okButtonProps={{ disabled: busy || !fileList.length }}
+      onOk={() => (mode === "source" ? void startSourceSync() : onSubmit(fileList.map((item) => item.originFileObj).filter((file): file is File => Boolean(file))))}
+      okText={mode === "source" ? `同步 ${sourceTotal ?? ""} 张` : `上传 ${fileList.length || ""} 张`}
+      okButtonProps={{ disabled: busy || (mode === "source" ? !sourceId || !sourceTotal : !fileList.length) }}
       cancelText="取消"
       destroyOnHidden
     >
-      <Alert
-        type="info"
-        showIcon
+      <Segmented
+        block
+        value={mode}
+        onChange={(value) => setMode(value as "local" | "source")}
+        options={[{ value: "local", label: "本地上传" }, { value: "source", label: "从数据源同步" }]}
         style={{ marginBottom: 12 }}
-        title="同名内容（MD5）会自动去重。上传后即可进入「在线标注」标记预期结果。"
       />
-      <Upload.Dragger
-        multiple
-        listType="picture"
-        beforeUpload={() => false}
-        fileList={fileList as never}
-        onChange={({ fileList: next }) => setFileList(next)}
-        accept="image/*"
-      >
-        <p className="ant-upload-drag-icon"><InboxOutlined /></p>
-        <p className="ant-upload-text">拖拽图片到此处，或点击选择</p>
-        <p className="ant-upload-hint">支持 JPG / PNG / BMP / WEBP</p>
-      </Upload.Dragger>
-      <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+      {mode === "local" ? (
+        <>
+          <Alert
+            type="info"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title="同名内容（MD5）会自动去重。上传后即可进入「在线标注」标记预期结果。"
+          />
+          <Upload.Dragger
+            multiple
+            listType="picture"
+            beforeUpload={() => false}
+            fileList={fileList as never}
+            onChange={({ fileList: next }) => setFileList(next)}
+            accept="image/*"
+          >
+            <p className="ant-upload-drag-icon"><InboxOutlined /></p>
+            <p className="ant-upload-text">拖拽图片到此处，或点击选择</p>
+            <p className="ant-upload-hint">支持 JPG / PNG / BMP / WEBP</p>
+          </Upload.Dragger>
+        </>
+      ) : (
+        <>
+          <AntdSelect
+            value={sourceId || undefined}
+            disabled={!sourceDatasets.length}
+            onChange={setSourceId}
+            style={{ width: "100%", marginBottom: 12 }}
+            showSearch
+            optionFilterProp="label"
+            placeholder={sourceDatasets.length ? "选择数据源" : "暂无数据源，可先在「数据源」页创建并导入图片"}
+            options={sourceDatasets.map((item) => ({ value: item.id, label: `${item.name}（${item.image_count} 张）` }))}
+          />
+          {!sourceDatasets.length && <Typography.Text type="secondary">{sourceLoading ? "正在加载数据源…" : "还没有数据源，可先在「数据源」页创建并导入图片。"}</Typography.Text>}
+          {sourceDatasets.length > 0 && <>
+            {sourceTags.length > 0 && <div className="source-tag-bar upload-tag-bar" role="group" aria-label="按标签筛选">
+              <button className={`source-tag-chip${sourceTagIds.length ? "" : " active"}`} onClick={() => { setSourceTagIds([]); setSourceTagValues({}); }}>全部</button>
+              {sourceTags.map((tag) => {
+                const active = sourceTagIds.includes(tag.id);
+                return (
+                  <span key={tag.id} className={`source-tag-chip${active ? " active" : ""}`} style={{ borderColor: tag.color }}>
+                    <button onClick={() => {
+                      setSourceTagIds(active ? sourceTagIds.filter((id) => id !== tag.id) : [...sourceTagIds, tag.id]);
+                      if (active) setSourceTagValues((prev) => { const next = { ...prev }; delete next[tag.id]; return next; });
+                    }}>{tag.name} · {tag.image_count}</button>
+                    {active && tag.values && tag.values.length > 0 && (
+                      <select
+                        aria-label={`按${tag.name}取值筛选`}
+                        value={sourceTagValues[tag.id] ?? ""}
+                        onChange={(event) => setSourceTagValues((prev) => {
+                          const next = { ...prev };
+                          if (event.target.value) next[tag.id] = event.target.value;
+                          else delete next[tag.id];
+                          return next;
+                        })}
+                      >
+                        <option value="">全部取值</option>
+                        {tag.values.map((value) => <option key={value} value={value}>{value}</option>)}
+                      </select>
+                    )}
+                  </span>
+                );
+              })}
+              {sourceTagIds.length > 1 && (
+                <span className="tag-match-switch" role="group" aria-label="标签匹配逻辑">
+                  <button className={sourceTagMatch === "all" ? "active" : ""} title="需同时包含所有所选标签" onClick={() => setSourceTagMatch("all")}>并</button>
+                  <button className={sourceTagMatch === "any" ? "active" : ""} title="包含任一所选标签即可" onClick={() => setSourceTagMatch("any")}>或</button>
+                </span>
+              )}
+            </div>}
+            <Typography.Text type="secondary" style={{ fontSize: 12 }}>
+              {sourceLoading
+                ? "正在统计匹配图片…"
+                : sourceTotal !== undefined
+                  ? `将同步 ${sourceTotal} 张图片${sourceTagIds.length ? (sourceTagMatch === "any" ? "（含任一所选标签）" : "（含所选全部标签）") : "（数据源全部图片）"}，文件复制进测试数据集，MD5 自动去重。`
+                  : ""}
+            </Typography.Text>
+          </>}
+        </>
+      )}
+      <Typography.Text type="secondary" style={{ fontSize: 12, display: "block", marginTop: 12 }}>
         <MoreOutlined /> 任务类型：{taskLabel(dataset.task_type)}
       </Typography.Text>
     </Modal>

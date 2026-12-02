@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
+from typing import Literal
 
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
@@ -337,6 +338,49 @@ def add_uploaded_test_images(
     for image in staged:
         session.refresh(image)
     return staged, duplicates
+
+
+def add_test_images_from_source(
+    session: Session,
+    storage: Storage,
+    test_dataset_id: str,
+    source_dataset_id: str,
+    *,
+    image_ids: list[str] | None = None,
+    tag_ids: list[str] | None = None,
+    tag_match: Literal["all", "any"] = "all",
+    tag_values: dict[str, str] | None = None,
+) -> tuple[int, int, int]:
+    """从数据源同步图片到测试数据集:按标签筛选数据源图片,把文件复制进来。
+
+    与开发数据集的 from-source 同一套筛选口径(tag_ids/tag_match/tag_values);
+    测试集没有 split 概念,图片进来后进「在线标注」标记预期结果。
+    文件经 add_uploaded_test_images 入库:同数据集内相同内容(MD5)自动去重。
+    返回 (新增, 重复, 跳过)。
+    """
+
+    from app.source_dataset.service import list_images as list_source_images
+
+    _, source_images = list_source_images(session, source_dataset_id, limit=None, tag_ids=tag_ids, tag_match=tag_match, tag_values=tag_values)
+    if image_ids:
+        wanted = set(image_ids)
+        source_images = [image for image in source_images if image.id in wanted]
+        if len(source_images) != len(wanted):
+            raise NotFoundError("source_image_not_found", "One or more source images were not found.")
+    imported = duplicates = skipped = 0
+    for image in source_images:
+        try:
+            content = storage.source_image_path(source_dataset_id, image.storage_name).read_bytes()
+        except OSError:
+            skipped += 1
+            continue
+        try:
+            items, dup = add_uploaded_test_images(session, storage, test_dataset_id, [(image.file_name, content)])
+            imported += len(items)
+            duplicates += len(dup)
+        except ValidationError:
+            skipped += 1
+    return imported, duplicates, skipped
 
 
 def update_test_image(session: Session, test_dataset_id: str, image_id: str, point_id: str | None, normal_image_id: str | None = None) -> TestImage:

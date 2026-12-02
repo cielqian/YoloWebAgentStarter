@@ -54,6 +54,10 @@ const apiMocks = vi.hoisted(() => ({
   listTestTasks: vi.fn(),
   listTestRecords: vi.fn(),
   getMetricsDashboard: vi.fn(),
+  listSourceDatasets: vi.fn(),
+  listSourceTags: vi.fn(),
+  listSourceImages: vi.fn(),
+  syncTestImagesFromSource: vi.fn(),
   createTestDataset: vi.fn(),
   createTestDatasetFromFtp: vi.fn(),
   cancelTestDatasetImport: vi.fn(),
@@ -90,6 +94,14 @@ beforeEach(() => {
   apiMocks.listTestTasks.mockResolvedValue([]);
   apiMocks.listTestRecords.mockResolvedValue([]);
   apiMocks.getMetricsDashboard.mockResolvedValue([]);
+  apiMocks.listSourceDatasets.mockResolvedValue([
+    { id: "src-1", name: "升压站素材池", description: null, image_count: 3, tag_count: 1, material_types: null, created_at: "", updated_at: "" },
+  ]);
+  apiMocks.listSourceTags.mockResolvedValue([
+    { id: "stag-1", name: "光线", color: "#3157d5", image_count: 2, values: ["强", "弱"], source_dataset_id: "src-1", created_at: "", updated_at: "" },
+  ]);
+  apiMocks.listSourceImages.mockResolvedValue({ total: 3, offset: 0, limit: 1, items: [] });
+  apiMocks.syncTestImagesFromSource.mockResolvedValue({ imported: 3, duplicates: 1, skipped: 0 });
   apiMocks.listFtp.mockResolvedValue({ path: "/", entries: [
     { name: "2024Q3", path: "/2024Q3", is_dir: true, size: null, modified: null },
     { name: "data.zip", path: "/data.zip", is_dir: false, size: 2048, modified: null },
@@ -268,5 +280,39 @@ describe("AlgorithmTestView 测试数据集管理", () => {
     act(() => { confirmButton!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
     await act(async () => {});
     expect(apiMocks.cancelTestDatasetImport).toHaveBeenCalledWith("tds-1");
+  });
+
+  it("从数据源同步:选择数据源与标签筛选后提交同步", async () => {
+    render();
+    await act(async () => {});
+    clickByText(container!.querySelectorAll("button"), "上传图片");
+    await act(async () => {});
+    expect(document.body.textContent).toContain("上传测试图片");
+    // 切到数据源同步模式
+    const sourceTab = Array.from(document.body.querySelectorAll(".ant-segmented-item")).find((node) => (node.textContent ?? "").includes("从数据源同步")) as HTMLElement;
+    expect(sourceTab).toBeTruthy();
+    act(() => { ((sourceTab.querySelector("input") ?? sourceTab) as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    await act(async () => {});
+    expect(apiMocks.listSourceDatasets).toHaveBeenCalled();
+    expect(document.body.textContent).toContain("升压站素材池");
+    // 数量预览:标签接口与图片计数接口被调用
+    expect(apiMocks.listSourceTags).toHaveBeenCalledWith("src-1");
+    expect(apiMocks.listSourceImages).toHaveBeenCalledWith("src-1", expect.objectContaining({ limit: 1, tagMatch: "all" }));
+    expect(document.body.textContent).toContain("将同步 3 张图片");
+    // 标签筛选:点选标签(处理器在 chip 内层 button 上;取值默认全部 → tag_values 不带值,tag_ids 带上)
+    const lightChip = Array.from(document.body.querySelectorAll(".source-tag-chip")).find((node) => (node.textContent ?? "").includes("光线")) as HTMLElement;
+    act(() => { ((lightChip.querySelector("button") ?? lightChip) as HTMLElement).dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    await act(async () => {});
+    expect(apiMocks.listSourceImages).toHaveBeenLastCalledWith("src-1", expect.objectContaining({ tagIds: ["stag-1"], tagMatch: "all" }));
+    // 提交同步
+    clickByText(document.body.querySelectorAll("button"), "同步 3 张");
+    await act(async () => {});
+    await act(async () => {});
+    expect(apiMocks.syncTestImagesFromSource).toHaveBeenCalledWith("tds-1", expect.objectContaining({ source_dataset_id: "src-1", tag_ids: ["stag-1"], tag_match: "all" }));
+    // 完成提示 + 数据集列表刷新
+    expect(document.body.textContent).toContain("已从数据源同步 3 张图片");
+    expect(apiMocks.listTestDatasets).toHaveBeenCalled();
   });
 });
