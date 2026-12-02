@@ -194,19 +194,19 @@ export function TrainingConfigPanel({
             </AntdSpace.Compact>
             <AntdSpace.Compact block style={{ gridColumn: "span 2" }}>
               <AntdSpace.Addon>色相抖动（hsv_h）</AntdSpace.Addon>
-              <InputNumber step={0.001} min={0} max={1} value={Number(form.hsv_h) || undefined} placeholder="0.015" onChange={(v) => setForm((prev) => ({ ...prev, hsv_h: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
+              <InputNumber step={0.001} min={0} max={1} value={form.hsv_h.trim() === "" ? undefined : Number(form.hsv_h)} placeholder="默认" onChange={(v) => setForm((prev) => ({ ...prev, hsv_h: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
             </AntdSpace.Compact>
             <AntdSpace.Compact block style={{ gridColumn: "span 2" }}>
               <AntdSpace.Addon>旋转角度（degrees）</AntdSpace.Addon>
-              <InputNumber step={1} min={0} max={180} value={Number(form.degrees) || undefined} placeholder="10" onChange={(v) => setForm((prev) => ({ ...prev, degrees: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
+              <InputNumber step={1} min={0} max={180} value={form.degrees.trim() === "" ? undefined : Number(form.degrees)} placeholder="默认" onChange={(v) => setForm((prev) => ({ ...prev, degrees: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
             </AntdSpace.Compact>
             <AntdSpace.Compact block style={{ gridColumn: "span 2" }}>
               <AntdSpace.Addon>混合增强（mixup）</AntdSpace.Addon>
-              <InputNumber step={0.05} min={0} max={1} value={Number(form.mixup) || undefined} placeholder="0.1" onChange={(v) => setForm((prev) => ({ ...prev, mixup: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
+              <InputNumber step={0.05} min={0} max={1} value={form.mixup.trim() === "" ? undefined : Number(form.mixup)} placeholder="默认" onChange={(v) => setForm((prev) => ({ ...prev, mixup: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
             </AntdSpace.Compact>
             <AntdSpace.Compact block style={{ gridColumn: "span 2" }}>
               <AntdSpace.Addon>水平翻转（fliplr）</AntdSpace.Addon>
-              <InputNumber step={0.05} min={0} max={1} value={Number(form.fliplr) || undefined} placeholder="0" onChange={(v) => setForm((prev) => ({ ...prev, fliplr: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
+              <InputNumber step={0.05} min={0} max={1} value={form.fliplr.trim() === "" ? undefined : Number(form.fliplr)} placeholder="默认" onChange={(v) => setForm((prev) => ({ ...prev, fliplr: v != null ? String(v) : "" }))} style={{ width: "100%" }} />
             </AntdSpace.Compact>
           </div>
           <div style={{ marginTop: 12 }}>
