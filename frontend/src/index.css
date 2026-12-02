@@ -948,13 +948,17 @@ input:focus, select:focus, textarea:focus { border-color: #6682e5; box-shadow: 0
 
 /* antd 表格填充:表格占满剩余高度,表头吸顶、表体内部滚动。
  * 需要同时给 Table 设 scroll={{ y: 1 }} 让 antd 启用表头/表体分离,
- * 内联的 max-height 由这里的 !important 覆盖为不限(交给 flex 撑满)。 */
+ * 内联的 max-height 由这里的 !important 覆盖为不限(交给 flex 撑满)。
+ * 包裹层选择器兼容两代结构:antd ≤5 是 .ant-spin-nested-loading,
+ * antd 6 直接渲染 .ant-spin > .ant-spin-container。 */
 .fill-table { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.fill-table > .ant-spin-nested-loading { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
-.fill-table > .ant-spin-nested-loading > .ant-spin-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.fill-table > .ant-spin, .fill-table > .ant-spin-nested-loading { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.fill-table > .ant-spin > .ant-spin-container, .fill-table > .ant-spin-nested-loading > .ant-spin-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .fill-table .ant-table { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .fill-table .ant-table-container { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
 .fill-table .ant-table-body { flex: 1 1 auto; min-height: 0; max-height: none !important; }
+/* 分页条固定在表格区底部(表体已内部滚动,分页不随内容推移) */
+.fill-table .ant-pagination { flex: 0 0 auto; margin-bottom: 0; }
 
 /* Tabs 内容链:页签内容占满父级,供页签内的表格/列表填充 */
 .view-fill .ant-tabs { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
