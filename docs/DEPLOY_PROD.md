@@ -50,6 +50,9 @@
 FROM yolo-backend-base:latest
 WORKDIR /app
 COPY . /app/backend
+# 平台侧读取 SVN 工程化代码需要 svn CLI(算法服务部署/预检在平台后端容器里跑);
+# apt 源必须切华为云,底座镜像内没有 svn。首次构建此层约 10 分钟(apt 无缓存),之后命中缓存秒级。
+RUN sed -i "s|deb.debian.org|mirrors.huaweicloud.com|g" /etc/apt/sources.list.d/debian.sources && apt-get update && apt-get install -y --no-install-recommends subversion && rm -rf /var/lib/apt/lists/*
 RUN pip install --no-cache-dir -r /app/backend/requirements.txt -i https://mirrors.huaweicloud.com/repository/pypi/simple
 ```
 
@@ -102,7 +105,8 @@ scp /tmp/ywa-backend.tar admin@10.11.107.94:~/
 cd /opt/goldwind/yolo
 echo PW | sudo -S -p '' docker tag yolowebagent-starter-backend:latest yolo-backend-prev:latest
 cp backend/Dockerfile ~/inc-backend.Dockerfile          # 保住增量版
-rm -rf backend && mkdir backend && tar -xf ~/ywa-backend.tar
+rm -rf backend && mkdir backend
+echo PW | sudo -S -p '' tar -xf ~/ywa-backend.tar --strip-components=1 -C backend   # git archive 顶层是 backend/,必须 strip
 cp ~/inc-backend.Dockerfile backend/Dockerfile          # 还原增量版
 ```
 
@@ -197,5 +201,5 @@ SFTP 上传同理：`sftp.put(local, "ywa-dist.tar.gz")`（目标在 home）。
 
 ---
 
-最近一次发布：2026-11-25 14:10，生产 = main `800c464`（训练图像尺寸 1280px 选项 + algorithm_deploy 部署底座 30d9cff，前后端）。迁移头 0039 不变。
+最近一次发布：2026-12-02，生产 = main `3282f83`（算法测试模块整体上线：测试任务/复核/结果详情请求响应载荷 0046/指标看板/从数据源同步/列表布局，前后端）。迁移头 0039 → **0046**。本次起生产 backend 增量 Dockerfile 含 subversion apt 层（首次构建 ~10 分钟，之后缓存）。备份：`/root/release-backup-20261202-1321/`（代码 + 27 表 CSV，跳过 hg_t_*）。
 流程备注：Step 4 的命令经 sudo bash -c 执行时 `~` 展开为 /root，**必须**用绝对路径 `/home/admin/…` 引用上传的包。git archive 解包**务必** `--strip-components=1` 并在解包后立即还原增量 Dockerfile（本次曾因直接覆盖 tar 到旧目录导致仓库版 Dockerfile 顶掉增量版，构建误走 apt 全量层）。
