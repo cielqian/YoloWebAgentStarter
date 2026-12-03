@@ -201,5 +201,5 @@ SFTP 上传同理：`sftp.put(local, "ywa-dist.tar.gz")`（目标在 home）。
 
 ---
 
-最近一次发布：2026-12-03，生产 = main `9341720`（标签改名实时传播：数据源标签按 template_id 关联 + 枚举取值改名迁移历史标注，前后端）。迁移头 0046 → **0047_source_tag_template_id**（存量 source_tags 按名字回填 template_id）。全量备份：`/root/release-backup-20261203-1050/`（代码 2.7M + 36 表 CSV 255M，跳过 hg_t_audit_log）。
+最近一次发布：2026-12-03（下午），生产 = main `2d8638e`（算法测试：测试数据集列表支持编辑基础信息 + 标注类别支持改名/改颜色并实时传播到历史预期标注，前后端；无新迁移，迁移头仍为 0047_source_tag_template_id）。上一次大版本：同日 `9341720`（标签改名实时传播，迁移头 0046 → **0047_source_tag_template_id**，存量 source_tags 按名字回填 template_id）。全量备份：`/root/release-backup-20261203-1050/`（代码 2.7M + 36 表 CSV 255M，跳过 hg_t_audit_log）。
 流程备注：Step 4 的命令经 sudo bash -c 执行时 `~` 展开为 /root，**必须**用绝对路径 `/home/admin/…` 引用上传的包。git archive 解包**务必** `--strip-components=1` 并在解包后立即还原增量 Dockerfile（本次曾因直接覆盖 tar 到旧目录导致仓库版 Dockerfile 顶掉增量版，构建误走 apt 全量层）。构建完成判定**禁止** grep `naming to docker.io/<镜像名>`——BuildKit 实际输出是 `docker.io/library/<镜像名>`，grep 永远 0；改看日志尾部 `exporting to image`/`naming to docker.io/library/...` 或 `docker images` 时间戳。
