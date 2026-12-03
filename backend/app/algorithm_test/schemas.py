@@ -100,6 +100,23 @@ class TestClassCreate(BaseModel):
         return cleaned
 
 
+class TestClassUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=255)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
+
+    @field_validator("name")
+    @classmethod
+    def strip_name(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("class name cannot be blank")
+        if "/" in cleaned or "\\" in cleaned or cleaned in {".", ".."}:
+            raise ValueError("class name cannot contain path separators")
+        return cleaned
+
+
 class TestClassResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

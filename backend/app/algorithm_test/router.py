@@ -31,6 +31,7 @@ from app.algorithm_test.schemas import (
     TestClassImportRequest,
     TestClassImportResponse,
     TestClassResponse,
+    TestClassUpdate,
     TestDatasetCreate,
     TestDatasetResponse,
     TestDatasetUpdate,
@@ -171,6 +172,11 @@ def post_class(test_dataset_id: str, payload: TestClassCreate, session: Session 
 def import_classes(test_dataset_id: str, payload: TestClassImportRequest, session: Session = Depends(get_session)) -> TestClassImportResponse:
     imported, skipped = test_datasets.import_templates_into_test_dataset(session, test_dataset_id, payload.template_ids)
     return TestClassImportResponse(imported=[TestClassResponse.model_validate(item) for item in imported], skipped_names=skipped)
+
+
+@router.patch("/datasets/{test_dataset_id}/classes/{class_id}", response_model=TestClassResponse)
+def patch_class(test_dataset_id: str, class_id: str, payload: TestClassUpdate, session: Session = Depends(get_session)) -> TestClassResponse:
+    return TestClassResponse.model_validate(test_datasets.update_test_class(session, test_dataset_id, class_id, payload))
 
 
 @router.delete("/datasets/{test_dataset_id}/classes/{class_id}", status_code=204, response_class=Response, response_model=None)

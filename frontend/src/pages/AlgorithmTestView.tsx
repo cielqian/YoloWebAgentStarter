@@ -367,8 +367,21 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     }
   };
 
-  const importTestClasses = async (templateIds: string[]): Promise<ClassLabel[] | undefined> => {
+  /** 修改测试类别(名称/颜色);历史预期标注按 class_id 关联,改名后自动跟随。 */
+  const updateTestClass = async (classId: string, payload: { name?: string; color?: string }): Promise<ClassLabel | undefined> => {
     if (mode.kind !== "annotation") return undefined;
+    try {
+      const updated = testClassToClassLabel(await api.patchTestClass(mode.dataset.id, classId, payload));
+      setClasses((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+      setNotice(`测试类别「${updated.name}」已更新`);
+      return updated;
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : "更新类别失败");
+      return undefined;
+    }
+  };
+
+  const importTestClasses = async (templateIds: string[]): Promise<ClassLabel[] | undefined> => {    if (mode.kind !== "annotation") return undefined;
     try {
       const result = await api.importTestClasses(mode.dataset.id, templateIds);
       const next = (await api.listTestClasses(mode.dataset.id)).map(testClassToClassLabel);
@@ -454,6 +467,7 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
           onSave={saveAnnotations}
           onCreateClass={createTestClass}
           onImportClasses={importTestClasses}
+          onUpdateClass={updateTestClass}
           onDeleteClass={deleteTestClassById}
           busy={busy}
         />

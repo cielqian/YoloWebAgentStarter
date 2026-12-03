@@ -203,6 +203,41 @@ def test_class_template_import(client: TestClient) -> None:
     assert again.json()["skipped_names"] == ["螺栓松动"]
 
 
+def test_class_update_rename_and_conflict(client: TestClient) -> None:
+    """修改测试类别:改名/改颜色生效;历史预期标注按 class_id 关联实时跟随;重名 409 回滚。"""
+    dataset = create_test_dataset(client)
+    class_item = create_class(client, dataset["id"], name="裂缝")
+    create_class(client, dataset["id"], name="锈蚀")
+    uploaded = upload_images(client, dataset["id"], [("a.png", png_bytes(size=(100, 100)))])
+    image_id = uploaded["items"][0]["id"]
+    client.put(
+        f"/api/algorithm-test/datasets/{dataset['id']}/images/{image_id}/annotations",
+        json={"annotations": [{"type": "bbox", "class_id": class_item["id"], "bbox": {"x": 5, "y": 5, "width": 20, "height": 20}}]},
+    )
+
+    updated = client.patch(
+        f"/api/algorithm-test/datasets/{dataset['id']}/classes/{class_item['id']}",
+        json={"name": "表面裂缝", "color": "#ef4444"},
+    )
+    assert updated.status_code == 200, updated.text
+    assert updated.json()["name"] == "表面裂缝"
+    assert updated.json()["color"] == "#ef4444"
+
+    # 历史预期标注的 label/color 实时跟随新定义
+    annotations = client.get(f"/api/algorithm-test/datasets/{dataset['id']}/images/{image_id}/annotations").json()
+    assert [item["label"] for item in annotations] == ["表面裂缝"]
+    assert annotations[0]["color"] == "#ef4444"
+
+    # 与同数据集其他类别重名 → 409,原名称保留
+    conflict = client.patch(
+        f"/api/algorithm-test/datasets/{dataset['id']}/classes/{class_item['id']}",
+        json={"name": "锈蚀"},
+    )
+    assert conflict.status_code == 409
+    names = [item["name"] for item in client.get(f"/api/algorithm-test/datasets/{dataset['id']}/classes").json()]
+    assert names == ["表面裂缝", "锈蚀"]
+
+
 def test_image_file_and_thumbnail(client: TestClient) -> None:
     dataset = create_test_dataset(client)
     uploaded = upload_images(client, dataset["id"], [("a.png", png_bytes())])

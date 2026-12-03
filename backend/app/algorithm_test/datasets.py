@@ -12,7 +12,7 @@ from app.core.errors import ConflictError, NotFoundError, ValidationError
 from app.core.ids import new_id
 from app.core.models import ClassTemplate, TestClassLabel, TestDataset, TestImage
 from app.core.storage import Storage
-from app.algorithm_test.schemas import TestDatasetCreate, TestDatasetUpdate
+from app.algorithm_test.schemas import TestClassUpdate, TestDatasetCreate, TestDatasetUpdate
 
 
 def get_test_dataset(session: Session, test_dataset_id: str) -> TestDataset:
@@ -192,6 +192,26 @@ def delete_test_class(session: Session, test_dataset_id: str, class_id: str) -> 
         item.class_index = index
     refresh_test_dataset_counts(session, test_dataset_id)
     session.commit()
+
+
+def update_test_class(session: Session, test_dataset_id: str, class_id: str, payload: TestClassUpdate) -> TestClassLabel:
+    """修改测试类别(名称/颜色);标注按 test_class_id 关联,改名后历史预期标注实时跟随。"""
+    require_editable(session, test_dataset_id)
+    class_label = session.get(TestClassLabel, class_id)
+    if class_label is None or class_label.test_dataset_id != test_dataset_id:
+        raise NotFoundError("test_class_not_found", "Test class label was not found.")
+    updates = payload.model_dump(exclude_unset=True)
+    if "name" in updates:
+        class_label.name = updates["name"]
+    if "color" in updates:
+        class_label.color = updates["color"]
+    try:
+        session.commit()
+    except IntegrityError as exc:
+        session.rollback()
+        raise ConflictError("test_class_name_exists", "A class with this name already exists.") from exc
+    session.refresh(class_label)
+    return class_label
 
 
 # ---------------------------------------------------------------------------

@@ -435,6 +435,8 @@ export const api = {
   listTestClasses: (testDatasetId: string) => request<TestClassLabel[]>(`/api/algorithm-test/datasets/${testDatasetId}/classes`),
   createTestClass: (testDatasetId: string, name: string, color = "#22c55e") =>
     request<TestClassLabel>(`/api/algorithm-test/datasets/${testDatasetId}/classes`, json({ name, color })),
+  patchTestClass: (testDatasetId: string, classId: string, payload: { name?: string; color?: string }) =>
+    request<TestClassLabel>(`/api/algorithm-test/datasets/${testDatasetId}/classes/${classId}`, json(payload, "PATCH")),
   deleteTestClass: (testDatasetId: string, classId: string) =>
     request<void>(`/api/algorithm-test/datasets/${testDatasetId}/classes/${classId}`, { method: "DELETE" }),
   importTestClasses: (testDatasetId: string, templateIds: string[]) =>

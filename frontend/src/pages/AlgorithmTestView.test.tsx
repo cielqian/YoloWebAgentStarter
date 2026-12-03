@@ -71,6 +71,7 @@ const apiMocks = vi.hoisted(() => ({
   uploadTestImages: vi.fn(),
   deleteTestImage: vi.fn(),
   createTestClass: vi.fn(),
+  patchTestClass: vi.fn(),
   importTestClasses: vi.fn(),
   deleteTestClass: vi.fn(),
   testImageUrl: vi.fn().mockReturnValue("/api/algorithm-test/images/timg-1/file"),
@@ -217,8 +218,32 @@ describe("AlgorithmTestView 测试数据集管理", () => {
     expect(apiMocks.replaceTestAnnotations).toHaveBeenCalledWith("tds-1", "timg-1", expect.any(Array));
   });
 
-  it("没有未标记图片时回退到第一张", async () => {
-    apiMocks.listTestImagesPage.mockImplementation(async (_id: string, _offset: number, _limit: number, filters: { status?: string } | undefined = {}) =>
+  it("在线标注:编辑类别改名保存调用 patchTestClass 并更新侧栏", async () => {
+    apiMocks.patchTestClass.mockResolvedValue({ id: "tcls-1", test_dataset_id: "tds-1", class_index: 0, name: "表面裂缝", color: "#22c55e", created_at: "", updated_at: "" });
+    render();
+    await act(async () => {});
+    clickByText(container!.querySelectorAll("button"), "在线标注");
+    await act(async () => {});
+    // 类别行的铅笔按钮打开编辑弹窗(挂 body portal)
+    const editButton = container!.querySelector('[aria-label="编辑类别 裂缝"]') as HTMLButtonElement | null;
+    expect(editButton).not.toBeNull();
+    act(() => { editButton!.dispatchEvent(new MouseEvent("click", { bubbles: true })); });
+    await act(async () => {});
+    const nameInput = Array.from(document.body.querySelectorAll(".ant-modal input")).find((item) => (item as HTMLInputElement).value === "裂缝") as HTMLInputElement | null;
+    expect(nameInput).not.toBeNull();
+    await act(async () => {
+      // React 受控输入需要走原生 value setter,否则表单状态不更新
+      const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+      setter.call(nameInput!, "表面裂缝");
+      nameInput!.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    clickByText(document.body.querySelectorAll("button"), "保存");
+    await act(async () => {});
+    expect(apiMocks.patchTestClass).toHaveBeenCalledWith("tds-1", "tcls-1", { name: "表面裂缝", color: "#22c55e" });
+    expect(container!.textContent).toContain("表面裂缝");
+  });
+
+  it("没有未标记图片时回退到第一张", async () => {    apiMocks.listTestImagesPage.mockImplementation(async (_id: string, _offset: number, _limit: number, filters: { status?: string } | undefined = {}) =>
       filters?.status === "unmarked" ? { total: 0, offset: 0, items: [] } : { total: 1, offset: 0, items: [
         { id: "timg-9", test_dataset_id: "tds-1", file_name: "IMG_0430.jpg", width: 800, height: 600, status: "marked", point_id: null, ftp_path: null, created_at: "2026-11-24T08:00:00Z" },
       ] });
