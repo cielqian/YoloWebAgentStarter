@@ -247,8 +247,22 @@ function TagLibraryPanel() {
     };
     try {
       if (editing) {
-        await api.updateTagTemplate(editing.id, payload);
-        message.success(`标签“${payload.name}”已更新`);
+        // 枚举取值一对一变更时生成旧值→新值映射,后端把各数据源的历史标注值一并迁移
+        const oldValues = editing.values ?? [];
+        const newValues = payload.values ?? [];
+        const removed = oldValues.filter((value) => !newValues.includes(value));
+        const added = newValues.filter((value) => !oldValues.includes(value));
+        const renames = removed.length === 1 && added.length === 1 ? { [removed[0]]: added[0] } : null;
+        await api.updateTagTemplate(editing.id, { ...payload, ...(renames ? { value_renames: renames } : {}) });
+        if (renames) {
+          message.success(`标签“${payload.name}”已更新,历史标注值「${removed[0]}」已同步改为「${added[0]}」`);
+        } else if (removed.length) {
+          message.warning(`标签“${payload.name}”已更新;取值多处变更,历史标注保留原值`);
+        } else if (payload.name !== editing.name) {
+          message.success(`标签已改名为“${payload.name}”,所有数据源同步生效`);
+        } else {
+          message.success(`标签“${payload.name}”已更新`);
+        }
       } else {
         await api.createTagTemplate(payload);
         message.success(`已新增标签“${payload.name}”`);
@@ -345,7 +359,7 @@ function TagLibraryPanel() {
           <AntdForm.Item name="color" label="颜色" initialValue={CLASS_COLORS[0]}>
             <ColorPicker presets={COLOR_PRESETS} disabledAlpha showText format="hex" />
           </AntdForm.Item>
-          <AntdForm.Item name="values" label="枚举取值" tooltip="选填。填写后打标时可选具体取值(如 强/弱)，回车或逗号分隔">
+          <AntdForm.Item name="values" label="枚举取值" tooltip="选填。填写后打标时可选具体取值(如 强/弱)，回车或逗号分隔;一对一改名会同步迁移历史标注值">
             <Select mode="tags" placeholder="输入后回车，如：强、弱" tokenSeparators={[",", "，", "、"]} open={false} suffixIcon={null} />
           </AntdForm.Item>
           <AntdForm.Item name="materialTypes" label="关联素材类型" tooltip="可多选；数据源只会加载其素材类型匹配的标签" rules={[{ required: true, message: "请至少选择一个素材类型" }]}>

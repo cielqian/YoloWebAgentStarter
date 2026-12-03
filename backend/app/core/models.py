@@ -548,6 +548,9 @@ class SourceTag(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(64), primary_key=True)
     source_dataset_id: Mapped[str] = mapped_column(ForeignKey("source_datasets.id", ondelete="CASCADE"), index=True, nullable=False)
+    # 关联的标签库模板 id(软引用,无外键约束;历史数据由 0047 迁移按名字回填,数据源自建标签为空)。
+    # 标签库改名/改枚举值时按它实时传播到所有数据源标签及历史标注,替代旧的按名字匹配。
+    template_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     color: Mapped[str] = mapped_column(String(16), default="#3157d5", nullable=False)
     # 枚举标签的取值列表(如 ["强", "弱"]);普通标签为空

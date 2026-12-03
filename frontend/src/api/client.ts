@@ -279,7 +279,7 @@ export const api = {
   listTagTemplates: () => request<TagTemplate[]>("/api/tag-templates"),
   createTagTemplate: (payload: { name: string; color: string; values?: string[] | null; description?: string | null; material_types?: string[] | null }) =>
     request<TagTemplate>("/api/tag-templates", json(payload)),
-  updateTagTemplate: (id: string, payload: { name?: string; color?: string; values?: string[] | null; description?: string | null; material_types?: string[] | null }) =>
+  updateTagTemplate: (id: string, payload: { name?: string; color?: string; values?: string[] | null; value_renames?: Record<string, string>; description?: string | null; material_types?: string[] | null }) =>
     request<TagTemplate>(`/api/tag-templates/${id}`, json(payload, "PATCH")),
   deleteTagTemplate: (id: string) => request<void>(`/api/tag-templates/${id}`, { method: "DELETE" }),
   syncTagTemplates: (datasetId: string) => request<TagTemplate[]>(`/api/tag-templates/sync/${datasetId}`, json({})),

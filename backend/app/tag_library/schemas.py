@@ -36,6 +36,8 @@ class TagTemplateUpdate(BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     values: list[str] | None = Field(default=None, max_length=32)
+    # 枚举取值改名映射(旧值→新值):后端把各数据源历史标注值一并更新;未提供的变更只改定义
+    value_renames: dict[str, str] | None = None
     description: str | None = Field(default=None, max_length=2000)
     material_types: list[str] | None = Field(default=None, max_length=32)
 

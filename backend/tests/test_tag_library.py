@@ -38,6 +38,112 @@ def test_tag_template_crud_and_sync(client):
     assert client.get("/api/tag-templates").json() == []
 
 
+def _png_bytes() -> bytes:
+    from io import BytesIO
+
+    from PIL import Image
+
+    buffer = BytesIO()
+    Image.new("RGB", (4, 4), "white").save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def test_tag_template_rename_propagates(client):
+    """模板改名实时传播到所有数据源标签,图片标注跟随新名,且不产生重复标签。"""
+    client.post("/api/material-types", json={"name": "可见光"})
+    template = client.post(
+        "/api/tag-templates", json={"name": "光线", "color": "#f59e0b", "values": ["强", "弱"], "material_types": ["可见光"]}
+    ).json()
+    ds1 = client.post("/api/source-datasets", json={"name": "源一", "material_types": ["可见光"]}).json()
+    ds2 = client.post("/api/source-datasets", json={"name": "源二", "material_types": ["可见光"]}).json()
+
+    tags1 = client.get(f"/api/source-datasets/{ds1['id']}/tags").json()
+    assert [item["name"] for item in tags1] == ["光线"]
+    client.get(f"/api/source-datasets/{ds2['id']}/tags")
+
+    # 在源一上标注两张图(挂枚举值"强")
+    tag_id = tags1[0]["id"]
+    upload = client.post(
+        f"/api/source-datasets/{ds1['id']}/images/upload",
+        files=[("files", ("a.png", _png_bytes(), "image/png")), ("files", ("b.png", _png_bytes(), "image/png"))],
+    )
+    assert upload.status_code == 201, upload.text
+    image_ids = [item["id"] for item in client.get(f"/api/source-datasets/{ds1['id']}/images").json()["items"]]
+    client.post(
+        f"/api/source-datasets/{ds1['id']}/images/batch-tags",
+        json={"image_ids": image_ids, "tag_ids": [tag_id], "tag_values": {tag_id: "强"}},
+    )
+
+    # 改名"光线"→"光照"
+    renamed = client.patch(f"/api/tag-templates/{template['id']}", json={"name": "光照"})
+    assert renamed.status_code == 200, renamed.text
+
+    for ds in (ds1, ds2):
+        tags = client.get(f"/api/source-datasets/{ds['id']}/tags").json()
+        assert [item["name"] for item in tags] == ["光照"], f"{ds['name']} 未跟随改名"
+    # 图片标注跟随新名
+    page = client.get(f"/api/source-datasets/{ds1['id']}/images").json()
+    for item in page["items"]:
+        assert [tag["name"] for tag in item["tags"]] == ["光照"]
+
+    # 再次同步:按 template_id 关联,不再新建重复标签
+    client.post(f"/api/tag-templates/sync/{ds1['id']}")
+    tags = client.get(f"/api/source-datasets/{ds1['id']}/tags").json()
+    assert len(tags) == 1 and tags[0]["name"] == "光照"
+
+    # 改名与其他数据源自建标签重名 → 409,模板名与所有数据源标签均回滚
+    ds3 = client.post("/api/source-datasets", json={"name": "源三", "material_types": ["可见光"]}).json()
+    client.get(f"/api/source-datasets/{ds3['id']}/tags")
+    local = client.post(f"/api/source-datasets/{ds3['id']}/tags", json={"name": "天气", "color": "#22c55e"})
+    assert local.status_code == 201, local.text
+    conflict = client.patch(f"/api/tag-templates/{template['id']}", json={"name": "天气"})
+    assert conflict.status_code == 409
+    assert [item["name"] for item in client.get("/api/tag-templates").json()] == ["光照"]
+    assert [item["name"] for item in client.get(f"/api/source-datasets/{ds1['id']}/tags").json()] == ["光照"]
+    assert sorted(item["name"] for item in client.get(f"/api/source-datasets/{ds3['id']}/tags").json()) == ["光照", "天气"]
+
+
+def test_tag_template_value_rename_propagates(client):
+    """枚举取值一对一改名(带 value_renames)时,历史标注值一并迁移;不带映射则保留原值。"""
+    client.post("/api/material-types", json={"name": "可见光"})
+    template = client.post(
+        "/api/tag-templates", json={"name": "光线", "color": "#f59e0b", "values": ["强", "弱"], "material_types": ["可见光"]}
+    ).json()
+    dataset = client.post("/api/source-datasets", json={"name": "源", "material_types": ["可见光"]}).json()
+    tag = client.get(f"/api/source-datasets/{dataset['id']}/tags").json()[0]
+
+    upload = client.post(
+        f"/api/source-datasets/{dataset['id']}/images/upload",
+        files=[("files", ("a.png", _png_bytes(), "image/png")), ("files", ("b.png", _png_bytes(), "image/png"))],
+    )
+    assert upload.status_code == 201, upload.text
+    image_ids = [item["id"] for item in client.get(f"/api/source-datasets/{dataset['id']}/images").json()["items"]]
+    applied = client.post(
+        f"/api/source-datasets/{dataset['id']}/images/batch-tags",
+        json={"image_ids": image_ids, "tag_ids": [tag["id"]], "tag_values": {tag["id"]: "强"}},
+    )
+    assert applied.status_code == 200, applied.text
+
+    # 不带映射改枚举:定义更新,历史标注保留原值"强"
+    client.patch(f"/api/tag-templates/{template['id']}", json={"values": ["高", "弱"]})
+    page = client.get(f"/api/source-datasets/{dataset['id']}/images").json()
+    assert [tag["value"] for item in page["items"] for tag in item["tags"]] == ["强", "强"]
+
+    # 带映射"强"→"高":历史标注值迁移
+    mapped = client.patch(
+        f"/api/tag-templates/{template['id']}", json={"values": ["高", "弱"], "value_renames": {"强": "高"}}
+    )
+    assert mapped.status_code == 200, mapped.text
+    page = client.get(f"/api/source-datasets/{dataset['id']}/images").json()
+    assert [tag["value"] for item in page["items"] for tag in item["tags"]] == ["高", "高"]
+    # 迁移后按新值过滤能命中
+    strong = client.get(
+        f"/api/source-datasets/{dataset['id']}/images",
+        params={"tag_ids": tag["id"], "tag_values": f'{{"{tag["id"]}": "高"}}'},
+    ).json()
+    assert strong["total"] == 2
+
+
 def test_material_type_crud_and_source_dataset_attribute(client):
     """素材类型库 CRUD + 数据源多选属性 + 改名/删除级联。"""
     # 库:创建/重名 409
