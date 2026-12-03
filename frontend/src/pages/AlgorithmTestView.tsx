@@ -126,6 +126,11 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
   const [notice, setNotice] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [createForm] = Form.useForm();
+  // 基础信息维护(与算法训练数据集一致):名称 / 版本 / 用途标签 / FTP 分发目录 / 备注
+  const [editTarget, setEditTarget] = useState<TestDataset>();
+  const [editForm] = Form.useForm();
+  const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState("");
   const [ftpOpen, setFtpOpen] = useState(false);
   const [uploadTarget, setUploadTarget] = useState<TestDataset>();
   const [uploadProgress, setUploadProgress] = useState<{ progress: UploadProgress } | null>(null);
@@ -272,6 +277,43 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
       setDatasets((items) => [created, ...items]);
       setNotice(`测试数据集「${created.name}」已创建，可上传图片并标记预期结果`);
     });
+  };
+
+  const openEdit = (dataset: TestDataset) => {
+    // 本模块 Form 未接 ConfigProvider.form,setFieldsValue 只对已挂载字段生效,因此必须先开弹窗
+    setEditTarget(dataset);
+    setEditError("");
+    editForm.setFieldsValue({
+      name: dataset.name,
+      version: dataset.version,
+      purpose_tag: dataset.purpose_tag,
+      ftp_dir: dataset.ftp_dir,
+      notes: dataset.notes,
+    });
+  };
+
+  const submitEdit = async () => {
+    if (!editTarget) return;
+    const values = await editForm.validateFields();
+    setEditBusy(true);
+    setEditError("");
+    try {
+      const updated = await api.patchTestDataset(editTarget.id, {
+        name: values.name.trim(),
+        version: values.version.trim(),
+        purpose_tag: values.purpose_tag ?? null,
+        ftp_dir: values.ftp_dir?.trim() || null,
+        notes: values.notes?.trim() || null,
+      });
+      setDatasets((items) => items.map((item) => (item.id === updated.id ? updated : item)));
+      setMode((current) => (current.kind === "annotation" && current.dataset.id === updated.id ? { ...current, dataset: updated } : current));
+      setEditTarget(undefined);
+      setNotice(`测试数据集「${updated.name}」基础信息已更新`);
+    } catch (reason) {
+      setEditError(reason instanceof Error ? reason.message : "保存失败");
+    } finally {
+      setEditBusy(false);
+    }
   };
 
   const stopImport = async (dataset: TestDataset) => {
@@ -469,7 +511,7 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
     {
       title: "操作",
       key: "actions",
-      width: 240,
+      width: 280,
       render: (_, item) =>
         item.import_state === "importing" ? (
           <Popconfirm title="停止从 FTP 导入？" description="已下载部分会保留,可稍后重新发起同步。" okText="停止导入" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void stopImport(item)}>
@@ -477,6 +519,7 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
           </Popconfirm>
         ) : (
           <Space size={4}>
+            <AntdButton type="link" size="small" disabled={busy} onClick={() => openEdit(item)}>编辑</AntdButton>
             <AntdButton type="link" size="small" disabled={busy || !item.image_count} onClick={() => void continueAnnotation(item)}>在线标注</AntdButton>
             <AntdButton type="link" size="small" disabled={busy} onClick={() => setUploadTarget(item)}>上传图片</AntdButton>
             <Popconfirm title={`删除测试数据集「${item.name}」？`} description="图片与预期标注会永久删除，不可恢复。" okText="删除" okButtonProps={{ danger: true }} cancelText="取消" onConfirm={() => void deleteDataset(item)}>
@@ -559,6 +602,37 @@ export function AlgorithmTestView({ onDirtyChange }: { onDirtyChange?: (dirty: b
           </Form.Item>
           <Form.Item name="ftp_dir" label="FTP 分发目录" extra="测试任务执行时图片会上传到该目录，{{image_url}} 占位符替换为 FTP 相对路径。留空使用默认值。">
             <AntdInput placeholder="/ywa-test/（默认按数据集 ID 自动分配）" />
+          </Form.Item>
+          <Form.Item name="notes" label="备注">
+            <AntdInput.TextArea rows={2} placeholder="可选" />
+          </Form.Item>
+        </Form>
+      </Modal>
+
+      <Modal
+        title={`基础信息维护 · ${editTarget?.name ?? ""}`}
+        open={Boolean(editTarget)}
+        onCancel={() => setEditTarget(undefined)}
+        okText="保存"
+        cancelText="取消"
+        okButtonProps={{ disabled: editBusy }}
+        confirmLoading={editBusy}
+        onOk={() => void submitEdit()}
+        destroyOnHidden
+      >
+        {editError && <Alert type="error" title={editError} style={{ marginBottom: 12 }} />}
+        <Form form={editForm} layout="vertical" style={{ marginTop: 12 }}>
+          <Form.Item name="name" label="数据集名称" rules={[{ required: true, whitespace: true, message: "请输入数据集名称" }, { max: 255, message: "名称过长" }]}>
+            <AntdInput placeholder="例如：塔筒裂缝-测试集" autoFocus />
+          </Form.Item>
+          <Form.Item name="version" label="版本" rules={[{ required: true, whitespace: true, message: "请输入版本号" }, { max: 64, message: "版本号过长" }]}>
+            <AntdInput placeholder="例如：v1" />
+          </Form.Item>
+          <Form.Item name="purpose_tag" label="用途标签">
+            <AntdSelect options={PURPOSE_OPTIONS} allowClear placeholder="可选：回归基线 / 扩充集 / 难例集 / 验收集" />
+          </Form.Item>
+          <Form.Item name="ftp_dir" label="FTP 分发目录" extra="任务执行时图片上传到该目录，{{image_url}} 占位符替换为 FTP 相对路径。">
+            <AntdInput placeholder="/ywa-test/（留空使用默认值）" />
           </Form.Item>
           <Form.Item name="notes" label="备注">
             <AntdInput.TextArea rows={2} placeholder="可选" />
