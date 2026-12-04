@@ -20,6 +20,9 @@ services:
       YWA_SAM_MODEL: /app/models/sam_b.pt
       # 训练节点上的 agent 回连管理端拉取基础权重用的地址（agent 能访问的本机/容器地址）
       YWA_BACKEND_BASE_URL: http://10.11.107.94:8000
+      # MCP Server(/mcp):默认开启;生产建议在 .env 写 YWA_MCP_TOKEN 开启 Bearer 鉴权
+      YWA_MCP_ENABLED: ${YWA_MCP_ENABLED:-true}
+      YWA_MCP_TOKEN: ${YWA_MCP_TOKEN:-}
       # 需要覆盖其他 YWA_* 配置时，可改用 env_file: ./backend/.env
     volumes:
       - ywa-data:/app/data

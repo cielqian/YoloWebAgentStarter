@@ -48,6 +48,9 @@ class Settings:
     agent_temperature: float = 0.2
     agent_auth_scheme: str = "bearer"
     agent_auth_header_name: str | None = None
+    # MCP Server:在 /mcp 挂载 streamable HTTP 端点;token 为空表示不鉴权(本地 127.0.0.1 场景)
+    mcp_enabled: bool = True
+    mcp_token: str | None = None
     # 算法服务部署:common_service_onnx 源码目录(附录N 更新通道用) / 平台分配端口范围 / 基础镜像白名单(空=不限制)
     algorithm_deploy_source_dir: Path | None = None
     algorithm_deploy_port_min: int = 31000
@@ -106,6 +109,8 @@ class Settings:
             agent_temperature=max(0.0, min(float(os.getenv("YWA_AGENT_TEMPERATURE", "0.2")), 2.0)),
             agent_auth_scheme=(os.getenv("YWA_AGENT_AUTH_SCHEME") or "bearer").strip().lower() or "bearer",
             agent_auth_header_name=(os.getenv("YWA_AGENT_AUTH_HEADER_NAME") or "").strip() or None,
+            mcp_enabled=(os.getenv("YWA_MCP_ENABLED", "true").strip().lower() not in {"0", "false", "no", "off"}),
+            mcp_token=(os.getenv("YWA_MCP_TOKEN") or "").strip() or None,
             algorithm_deploy_source_dir=(
                 _resolve_path((os.getenv("YWA_ALGO_DEPLOY_SOURCE_DIR") or "").strip(), project_root, project_root)
                 if (os.getenv("YWA_ALGO_DEPLOY_SOURCE_DIR") or "").strip()

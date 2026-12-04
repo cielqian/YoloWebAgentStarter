@@ -22,5 +22,8 @@ onnx_ir==0.2.1
 onnxslim>=0.1.82
 ml_dtypes==0.5.4
 httpx==0.28.1
+# MCP Server(streamable HTTP,挂载在 /mcp):mcp 1.x 依赖 starlette>=0.27,
+# 必须与 fastapi 0.115 的 starlette<0.42 约束共存,不得升级到 mcp 2.x
+mcp==1.12.4
 # PostgreSQL 后端(可选):设置 YWA_DATABASE_URL=postgresql+psycopg2://… 时使用
 psycopg2-binary==2.9.13

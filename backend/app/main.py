@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -24,6 +24,7 @@ from app.algorithm_test import task_runner as algorithm_test_task_runner
 from app.video_import.queue import video_import_queue
 from app.agent.service import AgentService
 from app.agent.runtime import AgentRunExecutor
+from app.mcp_server.transport import configure_mcp
 
 
 def create_app(settings: Settings | None = None, *, run_migrations: bool = True) -> FastAPI:
@@ -32,6 +33,8 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
     configure_runtime_logging(resolved)
     database = Database(resolved.database_url)
     storage = Storage(resolved.data_dir, resolved.import_root)
+    # MCP Server 与 Web API 共享同一进程/数据库/训练队列;未启用时为 None
+    mcp_runtime = configure_mcp(database.session_factory, storage, resolved)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -72,17 +75,20 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
         import logging
 
         logging.getLogger("ywa").info("YoloWebAgentStarter runtime initialized")
-        try:
-            yield
-        finally:
-            remote_training_poller.stop()
-            app.state.agent_executor.shutdown()
-            database.dispose()
+        # MCP streamable HTTP 会话管理器须覆盖整个服务周期
+        async with (mcp_runtime.session_manager.run() if mcp_runtime else nullcontext()):
+            try:
+                yield
+            finally:
+                remote_training_poller.stop()
+                app.state.agent_executor.shutdown()
+                database.dispose()
 
     app = FastAPI(title="YoloWebAgentStarter API", version="0.1.0-dev", lifespan=lifespan)
     app.state.settings = resolved
     app.state.database = database
     app.state.storage = storage
+    app.state.mcp_runtime = mcp_runtime
     plugin_runtime.configure(app, storage, database)
     app.add_middleware(
         CORSMiddleware,
@@ -93,6 +99,8 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
     )
     register_error_handlers(app)
     app.include_router(api_router)
+    if mcp_runtime is not None:
+        app.mount("/mcp", mcp_runtime.asgi_app)
     # 附录N 回调的根路径别名:算法容器/分析主机按国网规约回固定路径(不带 /api 前缀),
     # 主调用方发的 requestHostIp/Port 指向主平台,路径必须与规约一致,否则回调 404
     from app.algorithm_test.router import algorithm_update_result, pic_analyse_ret_notify

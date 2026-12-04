@@ -36,8 +36,8 @@ from app.agent.schemas import (
     AgentToolCallResponse,
 )
 from app.agent.tools import AgentToolRegistry
+from app.agent.write_execution import execute_write_payload
 from app.agent.write_tools import WRITE_TOOL_NAMES, normalize_write_payload, preflight_write_payload, reserved_id_prefix
-from app.auto_annotation.schemas import AutoAnnotationCreateRequest
 from app.auto_annotation.service import AutoAnnotationService
 from app.core.config import Settings
 from app.core.errors import ConflictError, DomainError, NotFoundError, ValidationError
@@ -59,7 +59,6 @@ from app.core.storage import Storage
 from app.core.time import utc_now
 from app.models.evaluation import YoloEvaluationRunner
 from app.models.service import ModelService
-from app.training.schemas import TrainingTaskCreate
 from app.training.service import TrainingService
 
 
@@ -962,60 +961,19 @@ class AgentService:
     ) -> tuple[str, str]:
         if approval.tool_name not in WRITE_TOOL_NAMES:
             raise ValidationError("unsupported_agent_write_tool", f"Unsupported write tool: {approval.tool_name}")
-        payload = normalize_write_payload(approval.tool_name, approval.payload_json)
-        task_id = reserved_task_id or approval.result_task_id
-        action = approval.tool_name
-        if action == "create_training_task":
-            training = self._require_training_service()
-            create_payload = TrainingTaskCreate.model_validate(
-                {key: value for key, value in payload.items() if key not in {"action", "preview", "reserved_task_id"}}
-            )
-            task = training.create_task(session, create_payload, task_id=task_id, settings=getattr(self, "settings", None))
-            node_note = f"，已下发到远程节点 {task.node_id}" if task.node_id else ""
-            summary = (
-                f"已确认并创建训练任务 `{task.id}`（数据集 {task.dataset_id}{node_note}）。"
-                f"可在训练页查看进度。本轮结束，不会自动等待训练完成。"
-            )
-            return task.id, summary
-        if action == "create_model_evaluation":
-            models = self._require_model_service()
-            runner = self._require_evaluation_runner()
-            model_id = str(payload.get("model_id") or "")
-            split = str(payload.get("split") or "val")
-            confidence = float(payload.get("confidence", 0.25))
-            iou = float(payload.get("iou", 0.5))
-            record = models.create_evaluation(
-                session,
-                model_id,
-                split,
-                confidence,
-                iou,
-                evaluation_id=task_id,
-            )
-            if record.status == "pending":
-                runner.start_task(record.id)
-            summary = (
-                f"已确认并创建模型评估任务 `{record.id}`（模型 {model_id}，split={split}）。"
-                f"可在模型详情页查看结果。本轮结束，不会自动串联下一步。"
-            )
-            return record.id, summary
-        if action == "create_auto_annotation_task":
-            auto = self._require_auto_annotation_service()
-            dataset_id = str(payload.get("dataset_id") or "")
-            request = AutoAnnotationCreateRequest.model_validate(
-                {
-                    key: value
-                    for key, value in payload.items()
-                    if key not in {"action", "preview", "dataset_id", "reserved_task_id"}
-                }
-            )
-            task = auto.create_task(session, dataset_id, request, task_id=task_id)
-            summary = (
-                f"已确认并创建自动标注任务 `{task.id}`（数据集 {dataset_id}，模型 {task.model_id}）。"
-                f"结果须人工审核。本轮结束，不会自动串联下一步。"
-            )
-            return task.id, summary
-        raise ValidationError("unsupported_agent_write_tool", f"Unsupported write tool: {action}")
+        return execute_write_payload(
+            session,
+            tool_name=approval.tool_name,
+            payload=approval.payload_json,
+            task_id=reserved_task_id or approval.result_task_id,
+            session_factory=self.session_factory,
+            storage=self.storage,
+            settings=self.settings,
+            training_service=self.training_service,
+            model_service=self.model_service,
+            evaluation_runner=self.evaluation_runner,
+            auto_annotation_service=self.auto_annotation_service,
+        )
 
     def _managed_task_exists(self, session: Session, tool_name: str, task_id: str) -> bool:
         if tool_name == "create_training_task":
@@ -1025,38 +983,6 @@ class AgentService:
         if tool_name == "create_auto_annotation_task":
             return session.get(AutoAnnotationTask, task_id) is not None
         return False
-
-    def _require_training_service(self) -> TrainingService:
-        if self.training_service is None:
-            if self.storage is None:
-                raise ValidationError("agent_write_unavailable", "Training service is not configured.")
-            from app.training.runtime.queue import training_queue
-
-            self.training_service = TrainingService(self.session_factory, self.storage, training_queue)
-        return self.training_service
-
-    def _require_model_service(self) -> ModelService:
-        if self.model_service is None:
-            if self.storage is None:
-                raise ValidationError("agent_write_unavailable", "Model service is not configured.")
-            self.model_service = ModelService(self.storage)
-        return self.model_service
-
-    def _require_auto_annotation_service(self) -> AutoAnnotationService:
-        if self.auto_annotation_service is None:
-            if self.storage is None:
-                raise ValidationError("agent_write_unavailable", "Auto-annotation service is not configured.")
-            from app.auto_annotation.queue import auto_annotation_queue
-
-            self.auto_annotation_service = AutoAnnotationService(self.session_factory, self.storage, auto_annotation_queue)
-        return self.auto_annotation_service
-
-    def _require_evaluation_runner(self) -> YoloEvaluationRunner:
-        if self.evaluation_runner is None:
-            if self.storage is None:
-                raise ValidationError("agent_write_unavailable", "Evaluation runner is not configured.")
-            self.evaluation_runner = YoloEvaluationRunner(self.session_factory, self.storage)
-        return self.evaluation_runner
 
     def _get_approval(self, session: Session, approval_id: str) -> AgentApproval:
         approval = session.get(AgentApproval, approval_id)

@@ -815,3 +815,24 @@ class AlgorithmTestReviewMark(Base, TimestampMixin):
     target_index: Mapped[int] = mapped_column(Integer, nullable=False)
     mark: Mapped[str] = mapped_column(String(16), nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
+class McpToolCall(Base, TimestampMixin):
+    """MCP Server 工具调用审计:每次 tools/call 落一行,参数与错误信息已脱敏。"""
+
+    __tablename__ = "mcp_tool_calls"
+    __table_args__ = (
+        CheckConstraint("tool_kind IN ('read', 'write')", name="ck_mcp_tool_call_kind"),
+        CheckConstraint("status IN ('ok', 'error')", name="ck_mcp_tool_call_status"),
+    )
+
+    id: Mapped[str] = mapped_column(String(64), primary_key=True)
+    tool_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    tool_kind: Mapped[str] = mapped_column(String(16), nullable=False)
+    arguments_json: Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    status: Mapped[str] = mapped_column(String(16), default="ok", index=True, nullable=False)
+    error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    result_task_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    duration_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    client_name: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    client_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
