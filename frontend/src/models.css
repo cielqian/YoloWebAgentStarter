@@ -1118,6 +1118,9 @@
   display: grid;
   gap: 18px;
   padding-bottom: 72px;
+  /* view-fill 的 overflow:hidden 会把超高内容静默裁掉(无滚动条):模型库是浏览页,
+     内容超出视口时恢复页面级滚动,配合列表改用 antd 标准分页 */
+  overflow-y: auto;
   background:
     radial-gradient(circle at top right, rgba(49, 87, 213, 0.05), transparent 34%),
     linear-gradient(180deg, #f7f8fb 0%, #f3f5f9 100%);

@@ -639,7 +639,8 @@ export function ModelsView({ datasets, focusModelId, onFocusModelConsumed, onAsk
                     size="small"
                     columns={modelColumns(format)}
                     dataSource={list}
-                    pagination={false}
+                    /* 模型数量多时用标准分页,不再依赖内层滚动(页面高度受限时内容会被裁掉) */
+                    pagination={{ pageSize: 10, showSizeChanger: false, hideOnSinglePage: true }}
                     rowClassName={(model) => model.status}
                     rowSelection={format === "pt" ? {
                       selectedRowKeys: selectedIds.filter((id) => list.some((model) => model.id === id)),
