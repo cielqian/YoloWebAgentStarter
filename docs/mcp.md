@@ -20,13 +20,15 @@ docker-compose 部署时两条变量已透传，在 `.env` 里写 `YWA_MCP_TOKEN
 
 ## 三、工具清单（v1，与内置 Agent MVP 工具面 1:1）
 
-**只读（17 个）：**
+**只读（19 个）：**
 
 | 分组 | 工具 |
 |---|---|
 | 数据集 | `global_summary`、`dataset_summary`、`dataset_quality_report`、`dataset_validate`、`dataset_readiness` |
 | 训练 | `training_list`、`training_status`、`training_latest_result`、`training_logs`、`training_nodes`、`training_diagnose_failure` |
 | 模型/评估 | `model_list`、`model_latest_for_dataset`、`model_get`、`model_compare`、`model_comparability`、`evaluation_list`、`evaluation_summary`、`evaluation_error_summary` |
+
+连接后 `tools/list` 返回 22 个工具（19 只读 + 3 受管写入）。
 
 **受管写入（3 个，客户端审批后执行）：**
 
@@ -76,7 +78,7 @@ docker-compose 部署时两条变量已透传，在 `.env` 里写 `YWA_MCP_TOKEN
 npx @modelcontextprotocol/inspector
 # Transport 选 Streamable HTTP,URL 填 http://127.0.0.1:8000/mcp
 # 配置了 token 时在 Authentication 里填 Bearer token
-# 连接后 tools/list 应看到 20 个工具
+# 连接后 tools/list 应看到 22 个工具(19 只读 + 3 受管写入)
 ```
 
 ## 五、注意事项

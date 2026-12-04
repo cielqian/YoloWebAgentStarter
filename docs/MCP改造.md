@@ -92,3 +92,10 @@ npm --prefix frontend run build
 - v1 不做 MCP 资源（resources）、订阅、SSE 推送、服务端主动消息；
 - 前端不改（MCP 状态/审计可视化、设置页 MCP 卡片留作后续）；
 - Agent 内置 LLM 对话流程不受影响，仅抽取共享执行器。
+
+## 七、实现状态（2026-12-04 完成）
+
+- 已按本方案落地并提交；使用说明见 `docs/mcp.md`。
+- 与本文差异：审计迁移实际编号为 **0048**（方案起草时为 0041，迁移序列已前移）；SDK 锁定 `mcp==1.12.4`；工具实际总数 **22 个**（只读 19 + 受管写入 3，正文第三节清单为准，文首"17 个"为起草时旧数）。
+- 实现中发现并修复：Starlette mount 对裸 `/mcp` 会 307 重定向，多数 MCP 客户端不跟随 POST 307——`transport.py::McpRootPathMiddleware` 在路由层前原地重写为 `/mcp/`；未注册工具曾绕过审计错误路径（`server.py` 已让 get_tool 进入同一 try 记录 `status=error`）。
+- 验证：`tests/test_mcp_server.py` 7 个用例（目录/执行器/审计/配置/401/传输冒烟+裸路径防回归）+ 真实 uvicorn 进程端到端（initialize → tools/list 22 → global_summary → 审计行落库）。

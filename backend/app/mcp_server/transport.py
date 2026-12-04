@@ -55,6 +55,22 @@ async def _reject(scope: Scope, receive: Receive, send: Send) -> None:
     await send({"type": "http.response.body", "body": body})
 
 
+class McpRootPathMiddleware:
+    """把无尾斜杠的 /mcp 重写为 /mcp/。
+
+    Starlette 的 mount 对裸 ``/mcp`` 会 307 重定向到 ``/mcp/``,而多数 MCP 客户端
+    (httpx/urllib)不会跟随 POST 的 307——必须在路由层之前原地重写。
+    """
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "http" and scope.get("path") == "/mcp":
+            scope = dict(scope, path="/mcp/")
+        await self.app(scope, receive, send)
+
+
 def build_mcp_runtime(server: Server, *, token: str | None = None) -> McpRuntime:
     session_manager = StreamableHTTPSessionManager(app=server, json_response=True)
 

@@ -24,7 +24,7 @@ from app.algorithm_test import task_runner as algorithm_test_task_runner
 from app.video_import.queue import video_import_queue
 from app.agent.service import AgentService
 from app.agent.runtime import AgentRunExecutor
-from app.mcp_server.transport import configure_mcp
+from app.mcp_server.transport import McpRootPathMiddleware, configure_mcp
 
 
 def create_app(settings: Settings | None = None, *, run_migrations: bool = True) -> FastAPI:
@@ -101,6 +101,8 @@ def create_app(settings: Settings | None = None, *, run_migrations: bool = True)
     app.include_router(api_router)
     if mcp_runtime is not None:
         app.mount("/mcp", mcp_runtime.asgi_app)
+        # /mcp(无尾斜杠)原地重写,避免 mount 的 307 重定向(MCP 客户端不跟随)
+        app.add_middleware(McpRootPathMiddleware)
     # 附录N 回调的根路径别名:算法容器/分析主机按国网规约回固定路径(不带 /api 前缀),
     # 主调用方发的 requestHostIp/Port 指向主平台,路径必须与规约一致,否则回调 404
     from app.algorithm_test.router import algorithm_update_result, pic_analyse_ret_notify

@@ -174,6 +174,15 @@ def test_execute_write_payload_rejects_unknown_tool(client):
 
 
 def test_mcp_smoke_initialize_list_call(client):
+    # 裸 /mcp 在路由层被重写为 /mcp/,不得 307 重定向(真实 MCP 客户端不跟随)
+    no_redirect = client.post(
+        "/mcp",
+        content=json.dumps({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": INITIALIZE_PARAMS}),
+        headers={"Content-Type": "application/json", "Accept": "application/json, text/event-stream"},
+        follow_redirects=False,
+    )
+    assert no_redirect.status_code == 200, no_redirect.status_code
+
     init = _mcp_post(client, {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": INITIALIZE_PARAMS})
     assert init.status_code == 200, init.text
     session_id = init.headers.get("mcp-session-id")
